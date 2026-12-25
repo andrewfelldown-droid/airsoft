@@ -252,6 +252,15 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         settings.$soundOn.sink { [weak self] s in self?.sound.enabled = s }.store(in: &settingsSubs)
         settings.$hapticsOn.sink { [weak self] h in self?.sound.hapticsEnabled = h }.store(in: &settingsSubs)
         settings.$invertRightStick.sink { [weak self] invert in self?.mirage.invertRightStick = invert }.store(in: &settingsSubs)
+        settings.$duckScale.sink { [weak self] scale in
+            guard let self = self else { return }
+            self.ducks.applyTuning(scale: scale, fov: self.settings.fieldOfView)
+        }.store(in: &settingsSubs)
+        settings.$fieldOfView.sink { [weak self] fov in
+            guard let self = self else { return }
+            self.applyFieldOfView(fov)
+            self.ducks.applyTuning(scale: self.settings.duckScale, fov: fov)
+        }.store(in: &settingsSubs)
         settings.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &settingsSubs)
@@ -263,6 +272,8 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
         refreshSavedMapFlag()
         mirage.invertRightStick = settings.invertRightStick
+        ducks.applyTuning(scale: settings.duckScale, fov: settings.fieldOfView)
+        applyFieldOfView(settings.fieldOfView)
         playerWeapon = .bow
         ammo = WeaponKind.bow.magazineSize
     }
@@ -958,7 +969,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             meshVisuals[mesh.identifier] = model
         }
         model.transform = Transform(matrix: mesh.transform)
-        model.isEnabled = meshMode == .subtle || mirageThirdPerson || restoredSavedMesh
+        model.isEnabled = (meshMode == .subtle || restoredSavedMesh) && !mirageThirdPerson
     }
 
     private func floorCandidates() -> [SIMD3<Float>] {
@@ -1525,6 +1536,8 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             syncStatus()
             refreshMapReady()
             mirage.invertRightStick = settings.invertRightStick
+            applyFieldOfView(settings.fieldOfView)
+            ducks.applyTuning(scale: settings.duckScale, fov: settings.fieldOfView)
             if mirageThirdPerson {
                 if mirageCamera.parent == nil || arView.cameraMode != .nonAR {
                     enterMirageThirdPerson()
@@ -1542,8 +1555,13 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     private static let mirageBackdrop = UIColor(red: 0.12, green: 0.16, blue: 0.20, alpha: 1)
 
+    private func applyFieldOfView(_ fov: Float) {
+        let clamped = GameMath.clamp(fov, GameSettings.minFOV, GameSettings.maxFOV)
+        mirageCamera.camera.fieldOfViewInDegrees = clamped
+    }
+
     private func setupMirageCameraRig() {
-        mirageCamera.camera.fieldOfViewInDegrees = 78
+        applyFieldOfView(settings.fieldOfView)
         mirageSun.light.intensity = 16500
         mirageSun.light.color = UIColor(red: 1.0, green: 0.96, blue: 0.90, alpha: 1)
         mirageSun.shadow = .init()
@@ -1841,6 +1859,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         let t = min(1, max(0.08, dt * 10))
         mirageCamPosition += (desired - mirageCamPosition) * t
         let look = mirage.lookTarget + mirage.aimDirection * 0.22 + SIMD3<Float>(0, 0.03, 0)
+        applyFieldOfView(settings.fieldOfView)
         mirageCamera.look(at: look, from: mirageCamPosition, relativeTo: nil)
         if abs(mirage.cameraRoll) > 0.002 {
             let roll = simd_quatf(angle: mirage.cameraRoll, axis: SIMD3<Float>(0, 0, 1))

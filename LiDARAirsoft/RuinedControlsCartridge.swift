@@ -510,8 +510,8 @@ final class RuinedParkourMotor {
             _ = u
             return
         }
-        var fw = stick.y / mag
-        var rt = stick.x / mag
+        let fw = stick.y / mag
+        let rt = stick.x / mag
         let speed = RuinedControlsCartridge.flipSpeed(for: height)
         let dir = cameraForwardFlat * fw + cameraRightFlat * rt
         let n = GameMath.safeNormalize(dir, fallback: cameraForwardFlat)

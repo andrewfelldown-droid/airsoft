@@ -7,6 +7,27 @@ import simd
 final class DuckHuntController {
     let root = Entity()
 
+    private enum DuckLook {
+        case mallardDrake
+        case mallardHen
+        case golden
+    }
+
+    private struct DuckPalette {
+        var body: UIColor
+        var breast: UIColor
+        var head: UIColor
+        var neckRing: UIColor
+        var wing: UIColor
+        var speculum: UIColor
+        var speculumBar: UIColor
+        var bill: UIColor
+        var feet: UIColor
+        var eye: UIColor
+        var catchlight: UIColor
+        var pop: UIColor
+    }
+
     private struct Duck {
         var entity: Entity
         var leftWing: Entity
@@ -33,6 +54,8 @@ final class DuckHuntController {
     private var waveClearTimer: Float = 0
     private var colorIndex = 0
     private var awaitingFirstWave = false
+    private var duckScale: Float = GameSettings.defaultDuckScale
+    private var fieldOfView: Float = GameSettings.defaultFOV
 
     var candidatePoints: (() -> [SIMD3<Float>])?
     var surfaceBelow: ((SIMD3<Float>) -> SIMD3<Float>?)?
@@ -73,6 +96,12 @@ final class DuckHuntController {
         for d in ducks { d.entity.removeFromParent() }
         ducks.removeAll()
         aliveCount = 0
+    }
+
+    func applyTuning(scale: Float, fov: Float) {
+        duckScale = GameMath.clamp(scale, GameSettings.minDuckScale, GameSettings.maxDuckScale)
+        fieldOfView = GameMath.clamp(fov, GameSettings.minFOV, GameSettings.maxFOV)
+        refreshLiveDuckScales()
     }
 
     func contains(_ entity: Entity) -> Bool {
@@ -160,7 +189,7 @@ final class DuckHuntController {
             var p = a + (b - a) * u
             p.y += sin(u * Float.pi) * ducks[i].arcHeight
             if let floor = surfaceBelow?(p) {
-                p.y = max(p.y, floor.y + 0.38)
+                p.y = max(p.y, floor.y + 0.42)
             }
             ducks[i].entity.setPosition(p, relativeTo: nil)
             let dir = GameMath.safeNormalize(b - a, fallback: SIMD3<Float>(0, 0, -1))
@@ -202,35 +231,39 @@ final class DuckHuntController {
 
     private func spawnDuck(index: Int, player: SIMD3<Float>) {
         let pts = candidatePoints?() ?? []
-        var origin = player + SIMD3<Float>(Float.random(in: -3...3), 0.9, Float.random(in: -8.0 ... -2.0))
-        var dest = player + SIMD3<Float>(Float.random(in: -3...3), 1.1, Float.random(in: 2.0...8.0))
+        let far = spawnDistanceScale()
+        var origin = player + SIMD3<Float>(Float.random(in: -3.4...3.4), 0.95, Float.random(in: (-10.5 * far)...(-3.4 * far)))
+        var dest = player + SIMD3<Float>(Float.random(in: -3.4...3.4), 1.15, Float.random(in: (3.4 * far)...(10.5 * far)))
         if pts.count >= 2 {
             let a = pts.randomElement() ?? origin
             var b = pts.randomElement() ?? dest
             var tries = 0
-            while GameMath.horizontalDistance(a, b) < 2.5 && tries < 8 {
+            while GameMath.horizontalDistance(a, b) < 3.1 && tries < 8 {
                 b = pts.randomElement() ?? b
                 tries += 1
             }
             origin = a
             dest = b
         }
-        if let floor = surfaceBelow?(origin) { origin.y = floor.y + Float.random(in: 0.55...1.35) }
-        else { origin.y = player.y - 0.4 }
-        if let floor = surfaceBelow?(dest) { dest.y = floor.y + Float.random(in: 0.55...1.45) }
+        if let floor = surfaceBelow?(origin) { origin.y = floor.y + Float.random(in: 0.70...1.55) }
+        else { origin.y = player.y - 0.25 }
+        if let floor = surfaceBelow?(dest) { dest.y = floor.y + Float.random(in: 0.70...1.65) }
         else { dest.y = origin.y }
 
         if let los = lineOfSight, !los(origin, dest) {
-            dest = origin + GameMath.safeNormalize(dest - origin) * min(6, GameMath.horizontalDistance(origin, dest))
+            dest = origin + GameMath.safeNormalize(dest - origin) * min(7.2, GameMath.horizontalDistance(origin, dest))
             dest.y = origin.y
         }
 
-        let color = Palette.duckBody(at: colorIndex)
+        let look = duckLook(at: colorIndex)
         colorIndex += 1
-        let built = makeDuck(color: color)
+        let palette = palette(for: look)
+        let built = makeDuck(palette: palette)
+        let scale = visualScale()
+        built.entity.scale = SIMD3<Float>(repeating: scale)
         built.entity.setPosition(origin, relativeTo: nil)
         root.addChild(built.entity)
-        let duration = Float.random(in: 4.2...7.0) / (1.0 + Float(wave) * 0.06)
+        let duration = Float.random(in: 4.6...7.4) / (1.0 + Float(wave) * 0.06)
         ducks.append(Duck(entity: built.entity,
                           leftWing: built.left,
                           rightWing: built.right,
@@ -242,51 +275,52 @@ final class DuckHuntController {
                           arcHeight: Float.random(in: 0.18...0.55),
                           flap: Float.random(in: 0...6),
                           alive: true,
-                          radius: 0.11,
-                          color: color))
+                          radius: 0.11 * scale,
+                          color: palette.pop))
     }
 
-    private func makeDuck(color: UIColor) -> (entity: Entity, left: Entity, right: Entity, hitbox: ModelEntity) {
+    private func makeDuck(palette: DuckPalette) -> (entity: Entity, left: Entity, right: Entity, hitbox: ModelEntity) {
         let root = Entity()
         root.name = "duck"
-        let body = ModelEntity(mesh: .generateSphere(radius: 0.07), materials: [UnlitMaterial(color: color)])
+
+        let body = ModelEntity(mesh: .generateSphere(radius: 0.07), materials: [UnlitMaterial(color: palette.body)])
         body.scale = SIMD3<Float>(1.15, 0.85, 1.45)
         body.name = "duck"
         root.addChild(body)
 
-        let head = ModelEntity(mesh: .generateSphere(radius: 0.038), materials: [UnlitMaterial(color: color)])
+        let breast = ModelEntity(mesh: .generateSphere(radius: 0.042), materials: [UnlitMaterial(color: palette.breast)])
+        breast.scale = SIMD3<Float>(1.05, 0.92, 0.88)
+        breast.position = SIMD3<Float>(0, -0.012, -0.048)
+        breast.name = "duck"
+        root.addChild(breast)
+
+        let neck = ModelEntity(mesh: .generateSphere(radius: 0.022), materials: [UnlitMaterial(color: palette.neckRing)])
+        neck.scale = SIMD3<Float>(1.18, 0.42, 1.18)
+        neck.position = SIMD3<Float>(0, 0.028, -0.062)
+        neck.name = "duck"
+        root.addChild(neck)
+
+        let head = ModelEntity(mesh: .generateSphere(radius: 0.038), materials: [UnlitMaterial(color: palette.head)])
         head.position = SIMD3<Float>(0, 0.045, -0.08)
         head.name = "duck"
         root.addChild(head)
 
         let beak = ModelEntity(mesh: .generateBox(size: SIMD3<Float>(0.018, 0.012, 0.04)),
-                               materials: [UnlitMaterial(color: UIColor(red: 1.0, green: 0.62, blue: 0.12, alpha: 1))])
+                               materials: [UnlitMaterial(color: palette.bill)])
         beak.position = SIMD3<Float>(0, 0.038, -0.12)
         beak.name = "duck"
         root.addChild(beak)
 
-        let eye = ModelEntity(mesh: .generateSphere(radius: 0.008), materials: [UnlitMaterial(color: .white)])
-        eye.position = SIMD3<Float>(0.02, 0.055, -0.10)
-        eye.name = "duck"
-        root.addChild(eye)
+        addEye(to: root, side: 1, palette: palette)
+        addEye(to: root, side: -1, palette: palette)
 
-        let left = Entity()
-        left.position = SIMD3<Float>(-0.05, 0.01, 0)
-        let leftWing = ModelEntity(mesh: .generateBox(size: SIMD3<Float>(0.10, 0.012, 0.05), cornerRadius: 0.004),
-                                   materials: [UnlitMaterial(color: color)])
-        leftWing.position = SIMD3<Float>(-0.05, 0, 0)
-        leftWing.name = "duck"
-        left.addChild(leftWing)
+        let left = makeWing(side: -1, palette: palette)
         root.addChild(left)
-
-        let right = Entity()
-        right.position = SIMD3<Float>(0.05, 0.01, 0)
-        let rightWing = ModelEntity(mesh: .generateBox(size: SIMD3<Float>(0.10, 0.012, 0.05), cornerRadius: 0.004),
-                                    materials: [UnlitMaterial(color: color)])
-        rightWing.position = SIMD3<Float>(0.05, 0, 0)
-        rightWing.name = "duck"
-        right.addChild(rightWing)
+        let right = makeWing(side: 1, palette: palette)
         root.addChild(right)
+
+        addFoot(to: root, side: -1, color: palette.feet)
+        addFoot(to: root, side: 1, color: palette.feet)
 
         var clear = UnlitMaterial(color: UIColor.clear)
         clear.blending = .transparent(opacity: .init(floatLiteral: 0.0))
@@ -295,6 +329,124 @@ final class DuckHuntController {
         hitbox.generateCollisionShapes(recursive: false)
         root.addChild(hitbox)
         return (root, left, right, hitbox)
+    }
+
+    private func makeWing(side: Float, palette: DuckPalette) -> Entity {
+        let pivot = Entity()
+        pivot.position = SIMD3<Float>(side * 0.05, 0.01, 0)
+        let wing = ModelEntity(mesh: .generateBox(size: SIMD3<Float>(0.10, 0.012, 0.05), cornerRadius: 0.004),
+                               materials: [UnlitMaterial(color: palette.wing)])
+        wing.position = SIMD3<Float>(side * 0.05, 0, 0)
+        wing.name = "duck"
+        pivot.addChild(wing)
+
+        let speculum = ModelEntity(mesh: .generateBox(size: SIMD3<Float>(0.046, 0.008, 0.028), cornerRadius: 0.003),
+                                   materials: [UnlitMaterial(color: palette.speculum)])
+        speculum.position = SIMD3<Float>(side * 0.058, 0.006, 0.004)
+        speculum.name = "duck"
+        pivot.addChild(speculum)
+
+        let bar = ModelEntity(mesh: .generateBox(size: SIMD3<Float>(0.050, 0.006, 0.010), cornerRadius: 0.002),
+                              materials: [UnlitMaterial(color: palette.speculumBar)])
+        bar.position = SIMD3<Float>(side * 0.056, 0.008, -0.016)
+        bar.name = "duck"
+        pivot.addChild(bar)
+        return pivot
+    }
+
+    private func addEye(to root: Entity, side: Float, palette: DuckPalette) {
+        let eye = ModelEntity(mesh: .generateSphere(radius: 0.008), materials: [UnlitMaterial(color: palette.eye)])
+        eye.position = SIMD3<Float>(side * 0.02, 0.055, -0.10)
+        eye.name = "duck"
+        root.addChild(eye)
+
+        let highlight = ModelEntity(mesh: .generateSphere(radius: 0.0032), materials: [UnlitMaterial(color: palette.catchlight)])
+        highlight.position = SIMD3<Float>(side * 0.024, 0.058, -0.106)
+        highlight.name = "duck"
+        root.addChild(highlight)
+    }
+
+    private func addFoot(to root: Entity, side: Float, color: UIColor) {
+        let foot = ModelEntity(mesh: .generateBox(size: SIMD3<Float>(0.018, 0.006, 0.028), cornerRadius: 0.002),
+                               materials: [UnlitMaterial(color: color)])
+        foot.position = SIMD3<Float>(side * 0.022, -0.052, 0.012)
+        foot.name = "duck"
+        root.addChild(foot)
+    }
+
+    private func duckLook(at index: Int) -> DuckLook {
+        switch ((index % 3) + 3) % 3 {
+        case 0: return .mallardDrake
+        case 1: return .mallardHen
+        default: return .golden
+        }
+    }
+
+    private func palette(for look: DuckLook) -> DuckPalette {
+        switch look {
+        case .mallardDrake:
+            return DuckPalette(
+                body: UIColor(red: 0.62, green: 0.48, blue: 0.30, alpha: 1),
+                breast: UIColor(red: 0.62, green: 0.28, blue: 0.16, alpha: 1),
+                head: UIColor(red: 0.08, green: 0.52, blue: 0.28, alpha: 1),
+                neckRing: UIColor(red: 0.96, green: 0.96, blue: 0.94, alpha: 1),
+                wing: UIColor(red: 0.42, green: 0.32, blue: 0.22, alpha: 1),
+                speculum: UIColor(red: 0.18, green: 0.38, blue: 0.78, alpha: 1),
+                speculumBar: UIColor(red: 0.94, green: 0.94, blue: 0.92, alpha: 1),
+                bill: UIColor(red: 1.0, green: 0.74, blue: 0.16, alpha: 1),
+                feet: UIColor(red: 1.0, green: 0.52, blue: 0.10, alpha: 1),
+                eye: UIColor(red: 0.08, green: 0.07, blue: 0.06, alpha: 1),
+                catchlight: .white,
+                pop: UIColor(red: 0.18, green: 0.62, blue: 0.28, alpha: 1)
+            )
+        case .mallardHen:
+            return DuckPalette(
+                body: UIColor(red: 0.58, green: 0.44, blue: 0.28, alpha: 1),
+                breast: UIColor(red: 0.70, green: 0.50, blue: 0.30, alpha: 1),
+                head: UIColor(red: 0.50, green: 0.38, blue: 0.24, alpha: 1),
+                neckRing: UIColor(red: 0.78, green: 0.66, blue: 0.46, alpha: 1),
+                wing: UIColor(red: 0.40, green: 0.30, blue: 0.20, alpha: 1),
+                speculum: UIColor(red: 0.22, green: 0.40, blue: 0.72, alpha: 1),
+                speculumBar: UIColor(red: 0.92, green: 0.90, blue: 0.84, alpha: 1),
+                bill: UIColor(red: 0.86, green: 0.52, blue: 0.18, alpha: 1),
+                feet: UIColor(red: 0.92, green: 0.48, blue: 0.12, alpha: 1),
+                eye: UIColor(red: 0.08, green: 0.07, blue: 0.06, alpha: 1),
+                catchlight: .white,
+                pop: UIColor(red: 0.72, green: 0.52, blue: 0.28, alpha: 1)
+            )
+        case .golden:
+            return DuckPalette(
+                body: UIColor(red: 0.86, green: 0.70, blue: 0.28, alpha: 1),
+                breast: UIColor(red: 0.90, green: 0.58, blue: 0.22, alpha: 1),
+                head: UIColor(red: 0.92, green: 0.78, blue: 0.30, alpha: 1),
+                neckRing: UIColor(red: 0.98, green: 0.94, blue: 0.78, alpha: 1),
+                wing: UIColor(red: 0.70, green: 0.52, blue: 0.20, alpha: 1),
+                speculum: UIColor(red: 0.28, green: 0.46, blue: 0.82, alpha: 1),
+                speculumBar: UIColor(red: 0.98, green: 0.96, blue: 0.88, alpha: 1),
+                bill: UIColor(red: 1.0, green: 0.70, blue: 0.14, alpha: 1),
+                feet: UIColor(red: 1.0, green: 0.54, blue: 0.12, alpha: 1),
+                eye: UIColor(red: 0.10, green: 0.08, blue: 0.05, alpha: 1),
+                catchlight: .white,
+                pop: UIColor(red: 0.92, green: 0.78, blue: 0.18, alpha: 1)
+            )
+        }
+    }
+
+    private func visualScale() -> Float {
+        let fovFactor = GameMath.clamp(GameSettings.defaultFOV / max(GameSettings.minFOV, fieldOfView), 0.72, 1.38)
+        return GameMath.clamp(duckScale * fovFactor, 0.22, 1.80)
+    }
+
+    private func spawnDistanceScale() -> Float {
+        return GameMath.clamp(fieldOfView / GameSettings.defaultFOV, 0.82, 1.28)
+    }
+
+    private func refreshLiveDuckScales() {
+        let scale = visualScale()
+        for i in ducks.indices where ducks[i].alive {
+            ducks[i].entity.scale = SIMD3<Float>(repeating: scale)
+            ducks[i].radius = 0.11 * scale
+        }
     }
 
     private func segmentDistance(point p: SIMD3<Float>, a: SIMD3<Float>, b: SIMD3<Float>) -> Float {

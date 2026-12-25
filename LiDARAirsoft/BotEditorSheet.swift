@@ -108,6 +108,35 @@ struct BotEditorSheet: View {
                     Text("Cooldown starts after recall or expire. Duration 61 is Unlimited. While small, stop moving to fire along the center crosshair. Double-tap left throws a Mirage Grenade in Soldier, Sniper, Duck Hunt, and Mirage Test. Right stick look is standard: drag right to look right, drag up to look up.")
                 }
 
+                Section {
+                    HStack {
+                        Text("Duck Size")
+                        Spacer()
+                        Text(String(format: "%.2fx", Double(settings.duckScale)))
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: $settings.duckScale,
+                           in: GameSettings.minDuckScale...GameSettings.maxDuckScale,
+                           step: 0.05)
+                    .tint(accent)
+                    HStack {
+                        Text("FOV")
+                        Spacer()
+                        Text(String(format: "%.0f°", Double(settings.fieldOfView)))
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: $settings.fieldOfView,
+                           in: GameSettings.minFOV...GameSettings.maxFOV,
+                           step: 1)
+                    .tint(accent)
+                } header: {
+                    Text("Mod Menu")
+                } footer: {
+                    Text("Duck Size scales current and newly spawned ducks. FOV updates the Mirage 3rd-person camera live. AR passthrough keeps the real camera FOV; in Duck Hunt the same slider changes distant duck size and flight distance.")
+                }
+
                 Section("Feedback") {
                     Toggle("Sound", isOn: $settings.soundOn)
                     Toggle("Haptics", isOn: $settings.hapticsOn)
