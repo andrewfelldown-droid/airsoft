@@ -24,23 +24,9 @@ struct ContentView: View {
                 ARViewport(engine: engine)
                     .ignoresSafeArea()
 
-                if engine.phase == .playing && engine.playMode != .mirage {
-                    Color.clear
-                        .contentShape(Rectangle())
+                if engine.phase == .playing && !engine.mirageActive && !engine.mirageGrenadeInFlight {
+                    PlayCombatOverlay(engine: engine, screenFireHeld: $screenFireHeld)
                         .ignoresSafeArea()
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { _ in
-                                    if !screenFireHeld {
-                                        screenFireHeld = true
-                                        engine.triggerPressed()
-                                    }
-                                }
-                                .onEnded { _ in
-                                    screenFireHeld = false
-                                    engine.triggerReleased()
-                                }
-                        )
                 }
 
                 if engine.phase == .mainMenu || engine.phase == .scanRoom {
@@ -87,7 +73,7 @@ struct ContentView: View {
 
     private func playingHUD(portrait: Bool, insets: EdgeInsets) -> some View {
         ZStack {
-            if engine.playMode == .mirage {
+            if engine.mirageActive {
                 MirageControlsOverlay(engine: engine)
                     .ignoresSafeArea()
             }
@@ -102,7 +88,7 @@ struct ContentView: View {
             .padding(.top, max(6, insets.top > 20 ? 4 : 8))
             .padding(.bottom, max(6, insets.bottom > 0 ? 4 : 8))
 
-            if engine.playMode != .mirage {
+            if !engine.mirageActive {
                 crosshair
                     .allowsHitTesting(false)
 
@@ -118,6 +104,9 @@ struct ContentView: View {
                 mirageReticle
                     .allowsHitTesting(false)
             }
+
+            mirageStatusPills(portrait: portrait)
+                .allowsHitTesting(false)
 
             if !engine.callout.isEmpty {
                 Text(engine.callout)
@@ -200,13 +189,21 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 ammoReload
                 bowGauge
-                if engine.playMode == .mirage {
+                if !engine.mirageActive && engine.playMode == .mirage {
                     mirageButtons
                 }
                 Spacer(minLength: 0)
             }
-            if engine.playMode == .mirage {
-                Text(portrait ? "Left stick move · Right stick aim · Double-tap jump / shoot" : "Left: move   Right: aim   Double-tap left jump · right shoot")
+            if engine.mirageActive {
+                Text(portrait ? "Stop to fire · Jump / wall-run · Double-tap left recall" : "Stop to fire   ·   Jump / wall-run   ·   Double-tap left recall")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .allowsHitTesting(false)
+            } else if engine.selectedMode.supportsMirageGrenade {
+                Text(portrait ? "Hold to draw bow · Double-tap left for Mirage Grenade" : "Hold to draw   ·   Double-tap left: Mirage Grenade")
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.8))
                     .padding(.horizontal, 10)
@@ -218,31 +215,40 @@ struct ContentView: View {
     }
 
     private var mirageButtons: some View {
-        HStack(spacing: 6) {
-            Button { engine.throwMirage() } label: {
-                Text(engine.mirageActive ? "RETHROW" : "THROW MIRAGE")
-                    .font(.system(size: 10, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(accent, in: Capsule())
+        Button { engine.throwMirageGrenade() } label: {
+            Text(engine.mirageReady ? "THROW MIRAGE" : "COOLDOWN")
+                .font(.system(size: 10, weight: .heavy, design: .rounded))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(engine.mirageReady ? accent : Color.gray, in: Capsule())
+        }
+        .disabled(!engine.mirageReady || engine.mirageGrenadeInFlight)
+    }
+
+    private func mirageStatusPills(portrait: Bool) -> some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                if engine.mirageActive {
+                    Text(engine.settings.mirageDurationIsUnlimited ? "MIRAGE ∞" : "MIRAGE \(max(0, Int(ceil(Double(engine.mirageDurationRemaining)))))s")
+                        .font(.system(size: portrait ? 12 : 13, weight: .black, design: .rounded))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.cyan, in: Capsule())
+                } else if engine.selectedMode.supportsMirageGrenade {
+                    Text(engine.mirageReady ? "MIRAGE READY" : "MIRAGE \(max(0, Int(ceil(Double(engine.mirageCooldownRemaining)))))s")
+                        .font(.system(size: portrait ? 11 : 12, weight: .black, design: .rounded))
+                        .foregroundStyle(engine.mirageReady ? .black : .white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(engine.mirageReady ? accent : Color.black.opacity(0.55), in: Capsule())
+                }
             }
-            Button { engine.mirageShoot() } label: {
-                Text("SHOOT")
-                    .font(.system(size: 10, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(.black.opacity(0.55), in: Capsule())
-            }
-            Button { engine.recallMirage() } label: {
-                Text("RECALL")
-                    .font(.system(size: 10, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(.black.opacity(0.55), in: Capsule())
-            }
+            .padding(.trailing, portrait ? 12 : 18)
+            .padding(.bottom, portrait ? 92 : 78)
         }
     }
 
@@ -285,7 +291,7 @@ struct ContentView: View {
                     Capsule().fill(Color.white.opacity(0.12))
                     Capsule()
                         .fill(engine.bowDrawProgress >= 1 ? Color.yellow : accent)
-                        .frame(width: geo.size.width * CGFloat(engine.playMode == .mirage ? 1 : engine.bowDrawProgress))
+                        .frame(width: geo.size.width * CGFloat(engine.mirageActive ? 1 : engine.bowDrawProgress))
                 }
             }
             .frame(width: 72, height: 8)
@@ -513,6 +519,65 @@ struct ScanRoomOverlay: View {
     }
 }
 
+struct PlayCombatOverlay: View {
+    @ObservedObject var engine: ARAirsoftEngine
+    @Binding var screenFireHeld: Bool
+    @State private var touchBegan: Date? = nil
+    @State private var touchStart: CGPoint = .zero
+    @State private var lastLeftTap: Date = .distantPast
+    @State private var pendingLeftTap = false
+
+    var body: some View {
+        GeometryReader { geo in
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            if touchBegan == nil {
+                                touchBegan = Date()
+                                touchStart = value.startLocation
+                            }
+                            let held = Date().timeIntervalSince(touchBegan ?? Date())
+                            let moved = hypot(value.translation.width, value.translation.height)
+                            let leftSide = touchStart.x < geo.size.width * 0.5
+                            if leftSide && held < 0.24 && moved < 16 {
+                                return
+                            }
+                            if !screenFireHeld {
+                                screenFireHeld = true
+                                engine.triggerPressed()
+                            }
+                        }
+                        .onEnded { value in
+                            let held = Date().timeIntervalSince(touchBegan ?? Date())
+                            let moved = hypot(value.translation.width, value.translation.height)
+                            let leftSide = touchStart.x < geo.size.width * 0.5
+                            if screenFireHeld {
+                                screenFireHeld = false
+                                engine.triggerReleased()
+                            } else if leftSide && held < 0.28 && moved < 18 {
+                                let now = Date()
+                                if pendingLeftTap && now.timeIntervalSince(lastLeftTap) < 0.34 {
+                                    pendingLeftTap = false
+                                    lastLeftTap = .distantPast
+                                    engine.cancelBowDraw()
+                                    engine.throwMirageGrenade()
+                                } else {
+                                    pendingLeftTap = true
+                                    lastLeftTap = now
+                                }
+                            } else if !leftSide && held < 0.22 && moved < 16 {
+                                engine.triggerPressed()
+                                engine.triggerReleased()
+                            }
+                            touchBegan = nil
+                        }
+                )
+        }
+    }
+}
+
 struct MirageControlsOverlay: View {
     @ObservedObject var engine: ARAirsoftEngine
     @State private var leftOrigin: CGPoint? = nil
@@ -564,7 +629,7 @@ struct MirageControlsOverlay: View {
                     if isLeft {
                         let now = Date()
                         if !leftMoved && now.timeIntervalSince(leftLastTap) < 0.32 {
-                            engine.mirageJump()
+                            engine.recallMirage()
                         }
                         leftLastTap = now
                         leftMoved = false
@@ -573,7 +638,7 @@ struct MirageControlsOverlay: View {
                     } else {
                         let now = Date()
                         if !rightMoved && now.timeIntervalSince(rightLastTap) < 0.32 {
-                            engine.mirageShoot()
+                            engine.mirageJump()
                         }
                         rightLastTap = now
                         rightMoved = false
@@ -632,12 +697,37 @@ struct PlaySettingsSheet: View {
                             dismiss()
                         }
                     }
-                    if engine.selectedMode == .mirage {
-                        Button("Throw Mirage") {
-                            engine.throwMirage()
+                    if engine.selectedMode.supportsMirageGrenade {
+                        Button("Throw Mirage Grenade") {
+                            engine.throwMirageGrenade()
                             dismiss()
                         }
                     }
+                }
+
+                Section("Mirage") {
+                    HStack {
+                        Text("Mirage Cooldown")
+                        Spacer()
+                        Text(String(format: "%.0fs", Double(settings.mirageCooldown)))
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: $settings.mirageCooldown,
+                           in: GameSettings.minMirageCooldown...GameSettings.maxMirageCooldown,
+                           step: 1)
+                        .tint(accent)
+                    HStack {
+                        Text("Mirage Duration")
+                        Spacer()
+                        Text(settings.mirageDurationIsUnlimited ? "Unlimited" : String(format: "%.0fs", Double(settings.mirageDuration)))
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: $settings.mirageDuration,
+                           in: GameSettings.minMirageDuration...GameSettings.mirageDurationUnlimited,
+                           step: 1)
+                        .tint(accent)
                 }
 
                 Section("Bot Size") {

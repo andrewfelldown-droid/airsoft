@@ -467,7 +467,7 @@ final class BallisticsSystem {
     private func isEffectEntity(_ entity: Entity) -> Bool {
         var e: Entity? = entity
         while let cur = e {
-            if cur.name == "fx" || cur.name == "splatter" || cur.name == "arrow" || cur.name == "portal" || cur.name == "mirage-marker" { return true }
+            if cur.name == "fx" || cur.name == "splatter" || cur.name == "arrow" || cur.name == "portal" || cur.name == "mirage-marker" || cur.name == "mirage-grenade" || cur.name == "mirage-room" || cur.name == "mirage-character" { return true }
             e = cur.parent
         }
         return false

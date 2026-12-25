@@ -78,6 +78,35 @@ struct BotEditorSheet: View {
                     Toggle("Player Health Regen", isOn: $settings.healthRegen)
                 }
 
+                Section {
+                    HStack {
+                        Text("Mirage Cooldown")
+                        Spacer()
+                        Text(String(format: "%.0fs", Double(settings.mirageCooldown)))
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: $settings.mirageCooldown,
+                           in: GameSettings.minMirageCooldown...GameSettings.maxMirageCooldown,
+                           step: 1)
+                        .tint(accent)
+                    HStack {
+                        Text("Mirage Duration")
+                        Spacer()
+                        Text(settings.mirageDurationIsUnlimited ? "Unlimited" : String(format: "%.0fs", Double(settings.mirageDuration)))
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: $settings.mirageDuration,
+                           in: GameSettings.minMirageDuration...GameSettings.mirageDurationUnlimited,
+                           step: 1)
+                        .tint(accent)
+                } header: {
+                    Text("Mirage")
+                } footer: {
+                    Text("Cooldown starts after recall or expire. Duration 61 is Unlimited. While small, stop moving to auto-fire. Double-tap left throws a Mirage Grenade in Soldier, Sniper, Duck Hunt, and Mirage Test.")
+                }
+
                 Section("Feedback") {
                     Toggle("Sound", isOn: $settings.soundOn)
                     Toggle("Haptics", isOn: $settings.hapticsOn)

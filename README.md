@@ -16,6 +16,7 @@ Real-house LiDAR bow game: scan a room or long hallway, save or load an `ARWorld
 - Hold anywhere on the play view to draw the bow, then release to fire. Headshots show a gold **HEADSHOT!** Real-wall occlusion and line of sight stay on.
 - **1v1 Soldier** uses real cover, peeks, and fires only with a clear muzzle line of sight.
 - **1v1 Sniper** hides longer, glints, fires once, then ducks or relocates.
-- **Mirage Test** throws a 6-inch fighter onto the scanned floor. Left stick moves, right stick aims, double-tap left jumps, double-tap right shoots.
+- **Mirage Grenade** is live in 1v1 Soldier, 1v1 Sniper, Duck Hunt, and Mirage Test. Double-tap the left side to throw a glowing grenade onto the scanned floor, then fight in 3rd-person as a 6-inch character looking up at the giant LiDAR room.
+- While small: left stick moves, right stick looks, double-tap right jumps or wall-jumps with a flip, and double-tap left recalls. Moving, flipping, or wall-running on scanned LiDAR walls blocks fire; stop and settle for a beat to auto-fire toward aim or the nearest Soldier, Sniper, or Duck. Duration and cooldown timers are in Settings / Bot Editor.
 - **Duck Hunt** sends flapping ducks through the scanned volume. Score, streak, and waves climb as you hit them.
-- Settings still expose bot size, difficulty, mesh, ricochet, and sound.
+- Settings still expose bot size, difficulty, mesh, ricochet, sound, and Mirage timers.
