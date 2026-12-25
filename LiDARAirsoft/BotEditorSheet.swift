@@ -20,25 +20,15 @@ struct BotEditorSheet: View {
                     Slider(value: $settings.botHeight,
                            in: GameSettings.minBotHeight...GameSettings.maxBotHeight)
                         .tint(accent)
-                    HStack {
-                        Text("Mob Speed")
-                        Spacer()
-                        Text(String(format: "%.1fx", Double(settings.mobSpeedMultiplier)))
-                            .font(.system(.body, design: .monospaced).weight(.semibold))
-                            .foregroundStyle(accent)
-                    }
-                    Slider(value: $settings.mobSpeedMultiplier,
-                           in: GameSettings.minMobSpeed...GameSettings.maxMobSpeed)
-                        .tint(accent)
                     HStack(spacing: 8) {
-                        presetButton("Tabletop 6\"", 0.15)
+                        presetButton("Toy 6\"", GameSettings.defaultToyHeight)
                         presetButton("Mini 2ft", 0.61)
                         presetButton("Human 6ft", 1.83)
                     }
                 } header: {
                     Text("Size")
                 } footer: {
-                    Text("Scales the bot, its hitbox, eye and muzzle height, and its movement speed. In Zombies mode the same slider gently scales mini-zombies between 0.28 m and 0.42 m.")
+                    Text("Default is a small toy soldier around 6 inches. The slider still scales the bot, hitbox, eye and muzzle height, and movement speed.")
                 }
 
                 Section("Difficulty") {
@@ -86,16 +76,6 @@ struct BotEditorSheet: View {
                     ), in: 0...4, step: 1)
                     .tint(accent)
                     Toggle("Player Health Regen", isOn: $settings.healthRegen)
-                }
-
-                Section("Swarm Theme") {
-                    Picker("Theme", selection: $settings.swarmTheme) {
-                        ForEach(SwarmTheme.allCases) { t in Text(t.title).tag(t) }
-                    }
-                    .pickerStyle(.segmented)
-                    Text("Gnomes, zombies, or a mixed swarm. Archetypes crawl, hop, brute-stomp, or flank.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
 
                 Section("Feedback") {

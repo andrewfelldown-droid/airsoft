@@ -1,6 +1,6 @@
-# LiDAR Paintball (iOS 17+)
+# LiDAR Airsoft (iOS 17+)
 
-Real-house LiDAR paintball sim: scan your rooms, shoot neon paintballs or a paint-tipped bow, and fight a tactical bot or a swarm of window-crawling gnomes and zombies. Includes a live Bot Editor (size 0.15 m to 1.85 m, difficulty, weapon, playstyle, match rules, ricochet bounces, swarm theme, health regen).
+Real-house LiDAR bow game: scan a room or long hallway, save or load an `ARWorldMap`, then play 1v1 Soldier, 1v1 Sniper, Mirage Test, or Duck Hunt. The player weapon is the paint-tipped bow. The default opponent is a small toy soldier.
 
 ## Build on Codemagic
 1. Push this folder to a GitHub repo and add it in Codemagic.
@@ -10,13 +10,12 @@ Real-house LiDAR paintball sim: scan your rooms, shoot neon paintballs or a pain
 `project.yml` intentionally has no `info:` block under the target so XcodeGen does not overwrite `LiDARAirsoft/Info.plist` (which holds the camera and motion usage descriptions).
 
 ## How to play
-- Walk around slowly for 5-10 seconds so LiDAR maps your walls, floor, windows and furniture.
-- Open the top-right **Settings** gear for mode, enemy type, portal placement, bot size, mesh, ricochet, sound, and reset.
-- The live HUD stays minimal in portrait and landscape: HP, score or wave, weapon switcher, ammo/reload, and the crosshair.
-- Real-wall occlusion stays on in every mesh mode.
-- In Bot Duel, the bot sprints to real cover for the first 3 seconds, then peeks and fires only with a clear muzzle line of sight. Headshots show a gold **HEADSHOT!**
-- In Zombies, use Settings to **Spawn Wave** or **Place Portal**, then tap a wall/window so enemies crawl out of the breach. Gnomes scurry to LiDAR cover, peek, and fire arcing slingshots; zombies still rush. Mob Speed scales both.
-
-- Select **BOW**, hold to draw (arc around the crosshair), release to fire. A quick tap lobs a high arc; a full draw is faster and hits harder.
-- Tap anywhere on the open camera view to fire. Reload refills the magazine or quiver.
-- Bank a paintball off a wall into the bot or a zombie for a gold **RICOCHET HIT!**
+- Start on the Main Menu over the live AR view. Pick **1v1 Soldier**, **1v1 Sniper**, **Mirage Test**, or **Duck Hunt**, or tap **Map Area (Scan Room)** first.
+- Walk the room or hallway (about 20–25 m) so LiDAR maps walls, floor, and cover. Use **Save Map** / **Load Map** (`saved_world_map.arworldmap` in Documents). **PLAY** unlocks when the scan or loaded map is ready.
+- Portrait and landscape are both supported.
+- Hold anywhere on the play view to draw the bow, then release to fire. Headshots show a gold **HEADSHOT!** Real-wall occlusion and line of sight stay on.
+- **1v1 Soldier** uses real cover, peeks, and fires only with a clear muzzle line of sight.
+- **1v1 Sniper** hides longer, glints, fires once, then ducks or relocates.
+- **Mirage Test** throws a 6-inch fighter onto the scanned floor. Left stick moves, right stick aims, double-tap left jumps, double-tap right shoots.
+- **Duck Hunt** sends flapping ducks through the scanned volume. Score, streak, and waves climb as you hit them.
+- Settings still expose bot size, difficulty, mesh, ricochet, and sound.

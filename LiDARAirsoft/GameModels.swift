@@ -2,6 +2,76 @@ import Foundation
 import UIKit
 import simd
 
+// MARK: - App flow
+
+enum AppPhase: String {
+    case mainMenu
+    case scanRoom
+    case playing
+}
+
+enum PlayMode: String, CaseIterable, Identifiable, Codable {
+    case soldier
+    case sniper
+    case mirage
+    case duckHunt
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .soldier: return "1v1 Soldier"
+        case .sniper: return "1v1 Sniper"
+        case .mirage: return "Mirage Test"
+        case .duckHunt: return "Duck Hunt"
+        }
+    }
+
+    var hudTitle: String {
+        switch self {
+        case .soldier: return "SOLDIER"
+        case .sniper: return "SNIPER"
+        case .mirage: return "MIRAGE"
+        case .duckHunt: return "DUCKS"
+        }
+    }
+
+    var blurb: String {
+        switch self {
+        case .soldier: return "Small toy soldier uses real cover and peeks when the lane is clear."
+        case .sniper: return "A 6-inch sniper hides, glints, fires once, then relocates."
+        case .mirage: return "Throw a 6-inch fighter and run, jump, and shoot on the scanned floor."
+        case .duckHunt: return "Draw the bow and knock colorful ducks out of the scanned volume."
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .soldier: return "figure.stand"
+        case .sniper: return "scope"
+        case .mirage: return "sparkles"
+        case .duckHunt: return "bird.fill"
+        }
+    }
+
+    var usesBot: Bool { self == .soldier || self == .sniper || self == .mirage }
+}
+
+enum BotCombatRole: String {
+    case soldier
+    case sniper
+    case target
+}
+
+enum ScanRange {
+    static let hallway: Float = 25
+    static let aimCast: Float = 25
+    static let spawnMin: Float = 1.4
+    static let spawnMax: Float = 22
+    static let coverSearch: Float = 18
+    static let readyMeshAnchors: Int = 6
+}
+
 // MARK: - Weapons
 
 enum WeaponKind: String, CaseIterable, Identifiable, Codable {
@@ -258,65 +328,14 @@ enum BotState: String {
     case reload = "Reloading"
     case hitReact = "Hit"
     case eliminated = "Eliminated"
-}
-
-enum PlayMode: String, CaseIterable, Identifiable, Codable {
-    case botDuel
-    case zombies
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .botDuel: return "BOT DUEL"
-        case .zombies: return "ZOMBIES"
-        }
-    }
-}
-
-enum SwarmTheme: String, CaseIterable, Identifiable, Codable {
-    case zombies
-    case gnomes
-    case mixed
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .zombies: return "Zombies"
-        case .gnomes: return "Gnomes"
-        case .mixed: return "Mixed"
-        }
-    }
-    var next: SwarmTheme {
-        switch self {
-        case .gnomes: return .mixed
-        case .mixed: return .zombies
-        case .zombies: return .gnomes
-        }
-    }
-}
-
-enum SwarmArchetype: String, CaseIterable {
-    case crawler
-    case hopper
-    case brute
-    case flanker
-}
-
-enum GnomeMood: String {
-    case breaching
-    case scurryToCover
-    case hiding
-    case peeking
-    case windingUp
-    case repositioning
-}
-
-struct BreachPoint {
-    var position: SIMD3<Float>
-    var normal: SIMD3<Float>
+    case sniperHide = "Hidden"
+    case sniperGlint = "Glinting"
+    case sniperRelocate = "Relocating"
 }
 
 /// Live-tunable match settings from the Bot Editor.
 final class GameSettings: ObservableObject {
-    @Published var botHeight: Float = 1.75
+    @Published var botHeight: Float = 0.18
     @Published var difficulty: Difficulty = .tactical
     @Published var botWeapon: WeaponKind = .carbine
     @Published var playstyle: Playstyle = .balanced
@@ -325,15 +344,12 @@ final class GameSettings: ObservableObject {
     @Published var healthRegen: Bool = true
     @Published var soundOn: Bool = true
     @Published var hapticsOn: Bool = true
-    @Published var playMode: PlayMode = .botDuel
-    @Published var swarmTheme: SwarmTheme = .mixed
-    @Published var mobSpeedMultiplier: Float = 1.0
-
-    static let minMobSpeed: Float = 0.3
-    static let maxMobSpeed: Float = 2.5
+    @Published var playMode: PlayMode = .soldier
 
     static let minBotHeight: Float = 0.15
     static let maxBotHeight: Float = 1.85
+    static let defaultToyHeight: Float = 0.18
+    static let mirageHeight: Float = 0.16
 }
 
 // MARK: - Math helpers
@@ -356,6 +372,10 @@ enum GameMath {
 
     static func cameraForward(_ m: simd_float4x4) -> SIMD3<Float> {
         return safeNormalize(SIMD3<Float>(-m.columns.2.x, -m.columns.2.y, -m.columns.2.z))
+    }
+
+    static func cameraRight(_ m: simd_float4x4) -> SIMD3<Float> {
+        return safeNormalize(SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z), fallback: SIMD3<Float>(1, 0, 0))
     }
 
     static func clamp(_ x: Float, _ lo: Float, _ hi: Float) -> Float {
@@ -399,6 +419,11 @@ enum GameMath {
         let angle = atan2(-d.x, -d.z)
         return simd_quatf(angle: angle, axis: SIMD3<Float>(0, 1, 0))
     }
+
+    static func yawPitchDirection(yaw: Float, pitch: Float) -> SIMD3<Float> {
+        let cp = cos(pitch)
+        return safeNormalize(SIMD3<Float>(-sin(yaw) * cp, sin(pitch), -cos(yaw) * cp))
+    }
 }
 
 enum Palette {
@@ -417,14 +442,17 @@ enum Palette {
     static let visorAlert = UIColor(red: 1.0, green: 0.7, blue: 0.1, alpha: 1)
     static let visorFiring = UIColor(red: 1.0, green: 0.15, blue: 0.1, alpha: 1)
     static let visorHit = UIColor.white
-    static let zombieBody = UIColor(red: 0.28, green: 0.46, blue: 0.30, alpha: 1)
-    static let zombieSlate = UIColor(red: 0.32, green: 0.36, blue: 0.34, alpha: 1)
-    static let zombieEye = UIColor(red: 0.55, green: 1.0, blue: 0.18, alpha: 1)
-    static let gnomeHat = UIColor(red: 0.95, green: 0.12, blue: 0.16, alpha: 1)
-    static let gnomeBeard = UIColor(red: 0.95, green: 0.95, blue: 0.92, alpha: 1)
-    static let gnomeTunic = UIColor(red: 0.18, green: 0.55, blue: 0.28, alpha: 1)
+    static let visorGlint = UIColor(red: 1.0, green: 0.95, blue: 0.55, alpha: 1)
     static let portalGlow = UIColor(red: 0.35, green: 0.95, blue: 1.0, alpha: 1)
     static let arrowShaft = UIColor(red: 0.72, green: 0.52, blue: 0.28, alpha: 1)
+    static let mirageGlow = UIColor(red: 0.45, green: 0.85, blue: 1.0, alpha: 1)
+    static let duckBodies: [UIColor] = [
+        UIColor(red: 0.18, green: 0.62, blue: 0.28, alpha: 1),
+        UIColor(red: 0.92, green: 0.78, blue: 0.18, alpha: 1),
+        UIColor(red: 0.22, green: 0.48, blue: 0.92, alpha: 1),
+        UIColor(red: 0.92, green: 0.32, blue: 0.22, alpha: 1),
+        UIColor(red: 0.72, green: 0.42, blue: 0.88, alpha: 1)
+    ]
 
     static func playerPaint(at index: Int) -> UIColor {
         let paints = playerPaints
@@ -438,5 +466,12 @@ enum Palette {
         guard !paints.isEmpty else { return botMagenta }
         let i = ((index % paints.count) + paints.count) % paints.count
         return paints[i]
+    }
+
+    static func duckBody(at index: Int) -> UIColor {
+        let colors = duckBodies
+        guard !colors.isEmpty else { return playerLime }
+        let i = ((index % colors.count) + colors.count) % colors.count
+        return colors[i]
     }
 }
