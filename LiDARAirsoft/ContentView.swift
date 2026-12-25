@@ -10,178 +10,144 @@ struct ARViewport: UIViewRepresentable {
 
 struct ContentView: View {
     @StateObject private var engine = ARAirsoftEngine()
-    @State private var showEditor = false
+    @State private var showSettings = false
+    @State private var screenFireHeld = false
 
     private let accent = Color(red: 0.35, green: 1.0, blue: 0.6)
 
     var body: some View {
-        ZStack {
-            ARViewport(engine: engine)
-                .ignoresSafeArea()
-
-            Color.clear
-                .contentShape(Rectangle())
-                .ignoresSafeArea()
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { _ in
-                            if !screenFireHeld {
-                                screenFireHeld = true
-                                engine.triggerPressed()
-                            }
-                        }
-                        .onEnded { _ in
-                            screenFireHeld = false
-                            engine.triggerReleased()
-                        }
-                )
-
-            // Damage vignette
-            if engine.playerDamagePulse > 0 {
-                DamageVignette(trigger: engine.playerDamagePulse)
+        GeometryReader { geo in
+            let portrait = geo.size.height >= geo.size.width
+            ZStack {
+                ARViewport(engine: engine)
                     .ignoresSafeArea()
-                    .allowsHitTesting(false)
-            }
 
-            VStack(spacing: 8) {
-                topBar
-                Spacer()
-                    .allowsHitTesting(false)
-                bottomBar
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+                Color.clear
+                    .contentShape(Rectangle())
+                    .ignoresSafeArea()
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { _ in
+                                if !screenFireHeld {
+                                    screenFireHeld = true
+                                    engine.triggerPressed()
+                                }
+                            }
+                            .onEnded { _ in
+                                screenFireHeld = false
+                                engine.triggerReleased()
+                            }
+                    )
 
-            crosshair
-                .allowsHitTesting(false)
+                if engine.playerDamagePulse > 0 {
+                    DamageVignette(trigger: engine.playerDamagePulse)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
 
-            if engine.playerWeapon.isBow && engine.bowDrawProgress > 0 {
-                Circle()
-                    .trim(from: 0, to: CGFloat(engine.bowDrawProgress))
-                    .stroke(engine.bowDrawProgress >= 1 ? Color.yellow : Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                    .frame(width: 54, height: 54)
-                    .rotationEffect(.degrees(-90))
-                    .allowsHitTesting(false)
-            }
+                VStack(spacing: portrait ? 6 : 8) {
+                    compactTopBar
+                    Spacer()
+                        .allowsHitTesting(false)
+                    compactBottomBar(portrait: portrait)
+                }
+                .padding(.horizontal, portrait ? 10 : 16)
+                .padding(.vertical, portrait ? 8 : 10)
 
-            if !engine.callout.isEmpty {
-                Text(engine.callout)
-                    .font(.system(size: 22, weight: .black, design: .rounded))
-                    .foregroundStyle(engine.callout.contains("RICOCHET") || engine.callout.contains("BANK") || engine.callout.contains("HEADSHOT") ? Color.yellow : Color.white)
-                    .shadow(color: .black.opacity(0.8), radius: 4)
-                    .offset(y: -70)
+                crosshair
                     .allowsHitTesting(false)
+
+                if engine.playerWeapon.isBow && engine.bowDrawProgress > 0 {
+                    Circle()
+                        .trim(from: 0, to: CGFloat(engine.bowDrawProgress))
+                        .stroke(engine.bowDrawProgress >= 1 ? Color.yellow : Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .frame(width: 54, height: 54)
+                        .rotationEffect(.degrees(-90))
+                        .allowsHitTesting(false)
+                }
+
+                if !engine.callout.isEmpty {
+                    Text(engine.callout)
+                        .font(.system(size: 22, weight: .black, design: .rounded))
+                        .foregroundStyle(engine.callout.contains("RICOCHET") || engine.callout.contains("BANK") || engine.callout.contains("HEADSHOT") ? Color.yellow : Color.white)
+                        .shadow(color: .black.opacity(0.8), radius: 4)
+                        .offset(y: -70)
+                        .allowsHitTesting(false)
+                }
+
+                if engine.awaitingPortalPlacement {
+                    VStack {
+                        Spacer()
+                        Text("TAP A WALL OR WINDOW TO PLACE PORTAL")
+                            .font(.system(size: 12, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(.black.opacity(0.62), in: Capsule())
+                            .padding(.bottom, 92)
+                    }
+                    .allowsHitTesting(false)
+                }
             }
         }
         .preferredColorScheme(.dark)
         .onAppear { engine.start() }
         .onDisappear { engine.pause() }
-        .sheet(isPresented: $showEditor) {
-            BotEditorSheet(settings: engine.settings)
-                .presentationDetents([.medium, .large])
+        .sheet(isPresented: $showSettings, onDismiss: {
+            engine.setHUDPaused(false)
+        }) {
+            PlaySettingsSheet(engine: engine, onPlacePortal: {
+                showSettings = false
+                engine.beginPortalPlacement()
+            })
+            .presentationDetents([.medium, .large])
+        }
+        .onChange(of: showSettings) { _, open in
+            engine.setHUDPaused(open)
         }
     }
 
-    // MARK: - Top bar
-
-    private var topBar: some View {
-        ViewThatFits(in: .horizontal) {
-            topBarRow
-            VStack(spacing: 6) {
-                HStack(spacing: 8) {
-                    scorePill
-                    healthPips
-                    Spacer(minLength: 4)
-                    statusPill
-                }
-                HStack(spacing: 8) {
-                    modeSwitcher
-                    Spacer(minLength: 0)
-                    topButton(engine.meshMode.title, icon: "grid") { engine.cycleMeshMode() }
-                    if engine.playMode == .zombies {
-                        topButton(engine.swarmTheme.title.uppercased(), icon: "person.3.fill") { engine.cycleSwarmTheme() }
-                    }
-                    topButton("BOT EDITOR", icon: "slider.horizontal.3") { showEditor = true }
-                    topButton("Reset", icon: "arrow.counterclockwise") { engine.resetMatch() }
-                }
-            }
-        }
-    }
-
-    private var topBarRow: some View {
+    private var compactTopBar: some View {
         HStack(spacing: 8) {
-            scorePill
+            statusCluster
+            Spacer(minLength: 8)
+            Button {
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(.black.opacity(0.55), in: Circle())
+                    .overlay(Circle().stroke(.white.opacity(0.18), lineWidth: 1))
+            }
+            .accessibilityLabel("Settings")
+        }
+    }
 
+    private var statusCluster: some View {
+        HStack(spacing: 8) {
             healthPips
-
-            modeSwitcher
-
-            Spacer(minLength: 4)
-
-            statusPill
-
-            topButton(engine.meshMode.title, icon: "grid") { engine.cycleMeshMode() }
-            if engine.playMode == .zombies {
-                topButton(engine.swarmTheme.title.uppercased(), icon: "person.3.fill") { engine.cycleSwarmTheme() }
-            }
-            topButton("BOT EDITOR", icon: "slider.horizontal.3") { showEditor = true }
-            topButton("Reset", icon: "arrow.counterclockwise") { engine.resetMatch() }
+            scoreText
+            Text(engine.playMode.title)
+                .font(.system(size: 10, weight: .heavy, design: .rounded))
+                .foregroundStyle(accent)
         }
-    }
-
-    private var modeSwitcher: some View {
-        HStack(spacing: 0) {
-            ForEach(PlayMode.allCases) { mode in
-                Button {
-                    engine.setPlayMode(mode)
-                } label: {
-                    Text(mode.title)
-                        .font(.system(size: 10, weight: .heavy, design: .rounded))
-                        .foregroundStyle(engine.playMode == mode ? .black : .white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background(engine.playMode == mode ? accent : Color.clear, in: Capsule())
-                }
-            }
-        }
-        .padding(3)
-        .background(.black.opacity(0.55), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
-    }
-
-    private var scorePill: some View {
-        HStack(spacing: 6) {
-            if engine.playMode == .zombies {
-                Text("WAVE")
-                    .foregroundStyle(accent)
-                Text("\(engine.wave)")
-                Text("KILLS")
-                    .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.85))
-                Text("\(engine.kills)")
-            } else {
-                Text("YOU")
-                    .foregroundStyle(accent)
-                Text("\(engine.playerScore)")
-                Text("—")
-                    .foregroundStyle(.secondary)
-                Text("\(engine.botScore)")
-                Text("BOT")
-                    .foregroundStyle(Color(red: 1, green: 0.35, blue: 0.3))
-            }
-        }
-        .font(.system(size: 14, weight: .heavy, design: .monospaced))
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(.black.opacity(0.55), in: Capsule())
+        .background(.black.opacity(0.52), in: Capsule())
     }
 
-    private var statusPill: some View {
-        Text(engine.statusText)
-        .font(.system(size: 11, weight: .semibold, design: .rounded))
-        .lineLimit(1)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(.black.opacity(0.5), in: Capsule())
+    private var scoreText: some View {
+        Group {
+            if engine.playMode == .zombies {
+                Text("W\(engine.wave)  \(engine.kills)K")
+            } else {
+                Text("\(engine.playerScore)–\(engine.botScore)")
+            }
+        }
+        .font(.system(size: 13, weight: .heavy, design: .monospaced))
+        .foregroundStyle(.white)
     }
 
     private var healthPips: some View {
@@ -190,32 +156,90 @@ struct ContentView: View {
             ForEach(0..<max(1, total), id: \.self) { i in
                 Circle()
                     .fill(i < total - engine.playerHits ? accent : Color.red.opacity(0.7))
-                    .frame(width: 8, height: 8)
+                    .frame(width: 7, height: 7)
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 6)
-        .background(.black.opacity(0.45), in: Capsule())
     }
 
-    private func topButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                Text(title)
-                    .lineLimit(1)
-                    .fixedSize()
+    private func compactBottomBar(portrait: Bool) -> some View {
+        VStack(spacing: 6) {
+            weaponSwitcher(portrait: portrait)
+            HStack(spacing: 8) {
+                ammoReload
+                if engine.playerWeapon.isBow {
+                    bowGauge
+                }
+                Spacer(minLength: 0)
             }
-            .font(.system(size: 11, weight: .bold, design: .rounded))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 9)
+        }
+    }
+
+    private func weaponSwitcher(portrait: Bool) -> some View {
+        HStack(spacing: 4) {
+            ForEach(WeaponKind.allCases) { w in
+                Button { engine.selectWeapon(w) } label: {
+                    Text(portrait ? w.shortTitle : w.title.uppercased())
+                        .font(.system(size: portrait ? 10 : 11, weight: .heavy, design: .rounded))
+                        .foregroundStyle(engine.playerWeapon == w ? .black : .white)
+                        .padding(.horizontal, portrait ? 7 : 9)
+                        .padding(.vertical, 6)
+                        .background(engine.playerWeapon == w ? accent : Color.white.opacity(0.08), in: Capsule())
+                }
+            }
+        }
+        .padding(4)
+        .background(.black.opacity(0.55), in: Capsule())
+    }
+
+    private var ammoReload: some View {
+        Button { engine.reload() } label: {
+            HStack(spacing: 6) {
+                Text("\(engine.ammo)")
+                    .font(.system(size: 20, weight: .black, design: .monospaced))
+                    .foregroundStyle(engine.ammo == 0 ? .red : .white)
+                Text("/ \(engine.playerWeapon.magazineSize)")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Text(engine.isReloading ? "…" : "RELOAD")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(.black.opacity(0.55), in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+            .overlay(alignment: .bottom) {
+                if engine.isReloading {
+                    GeometryReader { geo in
+                        Rectangle()
+                            .fill(accent)
+                            .frame(width: geo.size.width * CGFloat(engine.reloadProgress), height: 3)
+                    }
+                    .frame(height: 3)
+                }
+            }
         }
     }
 
-    // MARK: - Crosshair
+    private var bowGauge: some View {
+        HStack(spacing: 6) {
+            Text("DRAW")
+                .font(.system(size: 10, weight: .heavy, design: .rounded))
+                .foregroundStyle(.white.opacity(0.8))
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.12))
+                    Capsule()
+                        .fill(engine.bowDrawProgress >= 1 ? Color.yellow : accent)
+                        .frame(width: geo.size.width * CGFloat(engine.bowDrawProgress))
+                }
+            }
+            .frame(width: 72, height: 8)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.black.opacity(0.5), in: Capsule())
+        .allowsHitTesting(false)
+    }
 
     private var crosshair: some View {
         ZStack {
@@ -245,133 +269,103 @@ struct ContentView: View {
             }
         }
     }
+}
 
-    // MARK: - Bottom bar
+struct PlaySettingsSheet: View {
+    @ObservedObject var engine: ARAirsoftEngine
+    @ObservedObject var settings: GameSettings
+    var onPlacePortal: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var showEditor = false
 
-    private var bottomBar: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
-                weaponSelector
-                HStack(spacing: 8) {
-                    ammoView
-                    Button { engine.reload() } label: {
-                        Text(engine.isReloading ? "RELOADING" : "RELOAD")
-                            .font(.system(size: 12, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(.black.opacity(0.55), in: Capsule())
-                            .overlay(Capsule().stroke(.white.opacity(0.2), lineWidth: 1))
+    private let accent = Color(red: 0.35, green: 1.0, blue: 0.6)
+
+    init(engine: ARAirsoftEngine, onPlacePortal: @escaping () -> Void) {
+        self.engine = engine
+        self.settings = engine.settings
+        self.onPlacePortal = onPlacePortal
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Game Mode") {
+                    Picker("Mode", selection: Binding(
+                        get: { engine.playMode },
+                        set: { engine.setPlayMode($0) }
+                    )) {
+                        ForEach(PlayMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    if engine.playMode == .zombies {
+                        Picker("Enemy Type", selection: $settings.swarmTheme) {
+                            ForEach(SwarmTheme.allCases) { theme in
+                                Text(theme.title).tag(theme)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Button("Place Portal") {
+                            onPlacePortal()
+                        }
+                        Button(engine.playMode == .zombies ? "Spawn Wave" : "Place Bot") {
+                            _ = engine.placeBotAtReticle()
+                            dismiss()
+                        }
+                    } else {
+                        Button(engine.botPlaced ? "Move Bot Here" : "Place Bot Here") {
+                            _ = engine.placeBotAtReticle()
+                            dismiss()
+                        }
+                    }
+                }
+
+                Section("Bot Size") {
+                    HStack {
+                        Text("Size")
+                        Spacer()
+                        Text(String(format: "%.2f m", Double(settings.botHeight)))
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: $settings.botHeight,
+                           in: GameSettings.minBotHeight...GameSettings.maxBotHeight)
+                        .tint(accent)
+                    Button("Open Bot Editor") { showEditor = true }
+                }
+
+                Section("Match") {
+                    Toggle("LiDAR Mesh Visibility", isOn: Binding(
+                        get: { engine.meshMode != .off },
+                        set: { engine.setMeshVisible($0) }
+                    ))
+                    Toggle("Ricochet / Bounces", isOn: Binding(
+                        get: { settings.maxBounces > 0 },
+                        set: { settings.maxBounces = $0 ? max(1, settings.maxBounces) : 0 }
+                    ))
+                    Toggle("Sound", isOn: $settings.soundOn)
+                    Button("Reset / Respawn") {
+                        engine.resetMatch()
+                        dismiss()
                     }
                 }
             }
-
-            Spacer()
-
-            VStack(spacing: 6) {
-                if engine.playMode == .zombies {
-                    Button { engine.placePortalAtReticle() } label: {
-                        Text("PLACE PORTAL")
-                            .font(.system(size: 10, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(.black.opacity(0.55), in: Capsule())
-                    }
-                }
-                Button { engine.placeBotAtReticle() } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: engine.playMode == .zombies ? "burst.fill" : "figure.stand")
-                        Text(placeButtonTitle)
-                            .font(.system(size: 10, weight: .heavy, design: .rounded))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(accent.opacity(0.6), lineWidth: 1))
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
             }
-
-            fireButton
-        }
-    }
-
-    private var weaponSelector: some View {
-        HStack(spacing: 4) {
-            ForEach(WeaponKind.allCases) { w in
-                Button { engine.selectWeapon(w) } label: {
-                    Text(w.title.uppercased())
-                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                        .foregroundStyle(engine.playerWeapon == w ? .black : .white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(engine.playerWeapon == w ? accent : Color.white.opacity(0.08), in: Capsule())
-                }
+            .sheet(isPresented: $showEditor) {
+                BotEditorSheet(settings: settings)
+                    .presentationDetents([.medium, .large])
             }
         }
-        .padding(4)
-        .background(.black.opacity(0.55), in: Capsule())
-    }
-
-    private var ammoView: some View {
-        HStack(spacing: 4) {
-            Text("\(engine.ammo)")
-                .font(.system(size: 22, weight: .black, design: .monospaced))
-                .foregroundStyle(engine.ammo == 0 ? .red : .white)
-            Text("/ \(engine.playerWeapon.magazineSize)")
-                .font(.system(size: 12, weight: .bold, design: .monospaced))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(.black.opacity(0.55), in: Capsule())
-        .overlay(alignment: .bottom) {
-            if engine.isReloading {
-                GeometryReader { geo in
-                    Rectangle()
-                        .fill(accent)
-                        .frame(width: geo.size.width * CGFloat(engine.reloadProgress), height: 3)
-                }
-                .frame(height: 3)
-            }
-        }
-    }
-
-    private var fireButton: some View {
-        ZStack {
-            Circle()
-                .fill(Color.red.opacity(0.75))
-                .frame(width: 84, height: 84)
-            Circle()
-                .stroke(Color.white.opacity(0.6), lineWidth: 2)
-                .frame(width: 84, height: 84)
-            Text("FIRE")
-                .font(.system(size: 18, weight: .black, design: .rounded))
-                .foregroundStyle(.white)
-        }
-        .contentShape(Circle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if !fireHeld {
-                        fireHeld = true
-                        engine.triggerPressed()
-                    }
-                }
-                .onEnded { _ in
-                    fireHeld = false
-                    engine.triggerReleased()
-                }
-        )
-    }
-
-    @State private var fireHeld = false
-    @State private var screenFireHeld = false
-
-    private var placeButtonTitle: String {
-        if engine.playMode == .zombies { return "SPAWN WAVE" }
-        return engine.botPlaced ? "MOVE BOT HERE" : "PLACE BOT HERE"
+        .preferredColorScheme(.dark)
     }
 }
 
