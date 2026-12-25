@@ -1,6 +1,6 @@
-# LiDAR Airsoft (iOS 17+)
+# LiDAR Paintball (iOS 17+)
 
-Real-house LiDAR airsoft sim: scan your rooms, shoot BBs that ricochet off your real walls and furniture, and fight a tactical bot that uses your real cover. Includes a live Bot Editor (size 0.15 m to 1.85 m, difficulty, weapon, playstyle, match rules, ricochet bounces, health regen).
+Real-house LiDAR paintball sim: scan your rooms, shoot neon paintballs that ricochet once off your real walls and furniture, and fight a tactical bot or a swarm of mini-zombies. Includes a live Bot Editor (size 0.15 m to 1.85 m, difficulty, weapon, playstyle, match rules, ricochet bounces, health regen).
 
 ## Build on Codemagic
 1. Push this folder to a GitHub repo and add it in Codemagic.
@@ -11,7 +11,9 @@ Real-house LiDAR airsoft sim: scan your rooms, shoot BBs that ricochet off your 
 
 ## How to play
 - Walk around slowly for 5-10 seconds so LiDAR maps your walls, floor and furniture.
+- Switch **BOT DUEL** or **ZOMBIES** in the top HUD.
 - The mesh button cycles Wireframe, Subtle, Mesh Off. Real-wall occlusion stays on in every mode.
-- The bot deploys on a scanned floor by itself, or aim the reticle at a floor/table and tap **Place Bot Here**.
-- Tap FIRE for semi-auto weapons, hold for full-auto. Reload refills the magazine.
-- Bank a BB off a wall into the bot for a gold **RICOCHET HIT!**
+- In Bot Duel, the bot sprints to real cover for the first 3 seconds, then peeks and fires.
+- In Zombies, tap **Spawn Wave** or wait for the swarm to appear on scanned floors.
+- Tap anywhere on the AR view, or use the FIRE button (tap for semi, hold for full-auto). Reload refills the magazine.
+- Bank a paintball off a wall into the bot or a zombie for a gold **RICOCHET HIT!**

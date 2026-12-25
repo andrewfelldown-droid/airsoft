@@ -28,7 +28,7 @@ struct BotEditorSheet: View {
                 } header: {
                     Text("Size")
                 } footer: {
-                    Text("Scales the bot, its hitbox, eye and muzzle height, and its movement speed.")
+                    Text("Scales the bot, its hitbox, eye and muzzle height, and its movement speed. In Zombies mode the same slider gently scales mini-zombies between 0.28 m and 0.42 m.")
                 }
 
                 Section("Difficulty") {
@@ -97,11 +97,11 @@ struct BotEditorSheet: View {
     private var sizeLabel: String {
         let inches = settings.botHeight * 39.3701
         if inches < 24 {
-            return String(format: "%.2f m · %.0f in", settings.botHeight, inches)
+            return String(format: "%.2f m · %.0f in", Double(settings.botHeight), Double(inches))
         }
         let feet = Int(inches / 12)
         let rem = Int((inches - Float(feet) * 12).rounded())
-        return String(format: "%.2f m · %d'%d\"", settings.botHeight, feet, rem)
+        return String(format: "%.2f m · %d'%d\"", Double(settings.botHeight), feet, rem)
     }
 
     private func presetButton(_ title: String, _ value: Float) -> some View {

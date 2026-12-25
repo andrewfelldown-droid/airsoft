@@ -10,12 +10,15 @@ enum GameSound {
     case botPop
     case ricochet
     case hit
+    case bankShot
+    case paintSplat
+    case zombiePop
     case playerHit
     case reload
     case eliminated
 }
 
-/// Procedurally synthesized low-latency airsoft sounds (no audio files needed).
+/// Procedurally synthesized warm, ear-friendly paintball sounds (no audio files needed).
 final class SoundSynth {
     private let engine = AVAudioEngine()
     private var players: [AVAudioPlayerNode] = []
@@ -54,7 +57,7 @@ final class SoundSynth {
             engine.connect(p, to: engine.mainMixerNode, format: format)
             players.append(p)
         }
-        engine.mainMixerNode.outputVolume = 0.9
+        engine.mainMixerNode.outputVolume = 0.62
         do {
             try engine.start()
             for p in players { p.play() }
@@ -81,10 +84,10 @@ final class SoundSynth {
     func recoil(_ weapon: WeaponKind) {
         guard hapticsEnabled else { return }
         switch weapon {
-        case .pistol: mediumImpact.impactOccurred(intensity: 0.8)
-        case .smg: lightImpact.impactOccurred(intensity: 0.6)
-        case .carbine: mediumImpact.impactOccurred(intensity: 0.7)
-        case .shotgun: heavyImpact.impactOccurred(intensity: 1.0)
+        case .pistol: mediumImpact.impactOccurred(intensity: 0.55)
+        case .smg: lightImpact.impactOccurred(intensity: 0.4)
+        case .carbine: mediumImpact.impactOccurred(intensity: 0.5)
+        case .shotgun: heavyImpact.impactOccurred(intensity: 0.7)
         }
     }
 
@@ -95,12 +98,12 @@ final class SoundSynth {
 
     func hitConfirm() {
         guard hapticsEnabled else { return }
-        mediumImpact.impactOccurred(intensity: 1.0)
+        mediumImpact.impactOccurred(intensity: 0.7)
     }
 
     func tookHit() {
         guard hapticsEnabled else { return }
-        heavyImpact.impactOccurred(intensity: 1.0)
+        heavyImpact.impactOccurred(intensity: 0.75)
     }
 
     func roundEnd(won: Bool) {
@@ -116,65 +119,94 @@ final class SoundSynth {
               let data = buf.floatChannelData else { return nil }
         buf.frameLength = frames
         let ptr = data[0]
+        var lp: Double = 0
+        let alpha: Double = 0.18
         for i in 0..<Int(frames) {
             let t = Double(i) / sampleRate
-            var v = sample(t)
+            var v = Double(sample(t))
             if !v.isFinite { v = 0 }
-            ptr[i] = max(-1, min(1, v))
+            lp += alpha * (v - lp)
+            ptr[i] = Float(max(-0.72, min(0.72, lp)))
         }
         return buf
     }
 
-    private func buildBuffers() {
-        // Airsoft "pop": sharp noise transient + short low thump.
-        func pop(duration: Double, tone: Double, noiseAmt: Double, thump: Double, gain: Double) -> AVAudioPCMBuffer? {
-            return makeBuffer(duration) { t in
-                let env = exp(-t * 90)
-                let n = Double.random(in: -1...1) * noiseAmt
-                let click = sin(2 * .pi * tone * t) * 0.6
-                let low = sin(2 * .pi * thump * t) * exp(-t * 40)
-                let attack = min(1, t * 4000)
-                return Float((n + click + low * 0.8) * env * attack * gain)
+    private func softEnv(_ t: Double, attack: Double, decay: Double) -> Double {
+        let a = min(1.0, t / max(0.0008, attack))
+        return a * exp(-t * decay)
+    }
+
+    private func sine(_ freq: Double, _ t: Double) -> Double {
+        return sin(2.0 * Double.pi * freq * t)
+    }
+
+    private func triangle(_ freq: Double, _ t: Double) -> Double {
+        let phase = (freq * t).truncatingRemainder(dividingBy: 1.0)
+        return phase < 0.5 ? (phase * 4.0 - 1.0) : (3.0 - phase * 4.0)
+    }
+
+    private func markerThwop(duration: Double, startHz: Double, endHz: Double, gain: Double) -> AVAudioPCMBuffer? {
+        return makeBuffer(duration) { t in
+            let u = min(1.0, t / max(0.001, duration))
+            let freq = startHz + (endHz - startHz) * u
+            let body = self.sine(freq, t) * 0.72 + self.triangle(freq * 0.5, t) * 0.18
+            let puff = self.sine(90.0, t) * 0.12 * exp(-t * 18.0)
+            let env = self.softEnv(t, attack: 0.006, decay: 16.0)
+            return Float((body + puff) * env * gain)
+        }
+    }
+
+    private func marimba(duration: Double, freqs: [Double], gain: Double) -> AVAudioPCMBuffer? {
+        return makeBuffer(duration) { t in
+            var mix: Double = 0
+            for (i, f) in freqs.enumerated() {
+                let weight = 1.0 / Double(i + 1)
+                mix += (self.sine(f, t) * 0.72 + self.triangle(f, t) * 0.18) * weight
             }
+            let env = self.softEnv(t, attack: 0.004, decay: 9.5)
+            return Float(mix * env * gain)
         }
-        buffers[.pistolPop] = pop(duration: 0.12, tone: 1800, noiseAmt: 0.9, thump: 160, gain: 0.8)
-        buffers[.smgPop] = pop(duration: 0.08, tone: 2200, noiseAmt: 0.9, thump: 190, gain: 0.65)
-        buffers[.riflePop] = pop(duration: 0.11, tone: 1500, noiseAmt: 0.95, thump: 130, gain: 0.85)
-        buffers[.shotgunPop] = pop(duration: 0.2, tone: 900, noiseAmt: 1.0, thump: 90, gain: 0.95)
-        buffers[.botPop] = pop(duration: 0.1, tone: 1300, noiseAmt: 0.8, thump: 150, gain: 0.45)
+    }
 
-        // Metallic ricochet ping: descending high sine with slight vibrato.
-        buffers[.ricochet] = makeBuffer(0.32) { t in
-            let f = 3200 - 1700 * min(1, t / 0.3) + 40 * sin(2 * .pi * 28 * t)
-            let env = exp(-t * 12) * min(1, t * 2000)
-            return Float((sin(2 * .pi * f * t) * 0.7 + Double.random(in: -1...1) * 0.15 * exp(-t * 80)) * env * 0.55)
-        }
+    private func buildBuffers() {
+        buffers[.pistolPop] = markerThwop(duration: 0.16, startHz: 175, endHz: 62, gain: 0.52)
+        buffers[.smgPop] = markerThwop(duration: 0.11, startHz: 168, endHz: 70, gain: 0.40)
+        buffers[.riflePop] = markerThwop(duration: 0.15, startHz: 172, endHz: 64, gain: 0.48)
+        buffers[.shotgunPop] = markerThwop(duration: 0.22, startHz: 150, endHz: 54, gain: 0.56)
+        buffers[.botPop] = markerThwop(duration: 0.14, startHz: 160, endHz: 68, gain: 0.34)
 
-        // Hit thwack.
-        buffers[.hit] = makeBuffer(0.12) { t in
-            let env = exp(-t * 45)
-            return Float((Double.random(in: -1...1) * 0.5 + sin(2 * .pi * 220 * t)) * env * 0.8)
-        }
-        buffers[.playerHit] = makeBuffer(0.22) { t in
-            let env = exp(-t * 18)
-            return Float((sin(2 * .pi * 110 * t) * 0.8 + Double.random(in: -1...1) * 0.4 * exp(-t * 60)) * env * 0.9)
+        buffers[.paintSplat] = makeBuffer(0.18) { t in
+            let env = self.softEnv(t, attack: 0.008, decay: 14.0)
+            let bloop = self.sine(210.0 - 70.0 * min(1.0, t / 0.16), t) * 0.62
+            let body = self.sine(128.0, t) * 0.22
+            return Float((bloop + body) * env * 0.42)
         }
 
-        // Reload: two mechanical clicks.
-        buffers[.reload] = makeBuffer(0.45) { t in
+        buffers[.ricochet] = makeBuffer(0.16) { t in
+            let env = self.softEnv(t, attack: 0.005, decay: 18.0)
+            let whip = self.sine(420.0 - 90.0 * min(1.0, t / 0.14), t) * 0.55
+            let pop = self.sine(260.0, t) * 0.22
+            return Float((whip + pop) * env * 0.38)
+        }
+
+        buffers[.hit] = marimba(duration: 0.28, freqs: [523.25, 659.25], gain: 0.40)
+        buffers[.bankShot] = marimba(duration: 0.34, freqs: [523.25, 659.25, 783.99], gain: 0.46)
+        buffers[.zombiePop] = marimba(duration: 0.30, freqs: [392.00, 523.25, 659.25], gain: 0.44)
+
+        buffers[.playerHit] = makeBuffer(0.24) { t in
+            let env = self.softEnv(t, attack: 0.01, decay: 10.0)
+            return Float((self.sine(146.0, t) * 0.55 + self.sine(98.0, t) * 0.28) * env * 0.46)
+        }
+
+        buffers[.reload] = makeBuffer(0.28) { t in
             func click(_ start: Double, _ freq: Double) -> Double {
                 let lt = t - start
                 if lt < 0 { return 0 }
-                return (Double.random(in: -1...1) * 0.6 + sin(2 * .pi * freq * lt) * 0.5) * exp(-lt * 120)
+                return self.sine(freq, lt) * self.softEnv(lt, attack: 0.003, decay: 38.0)
             }
-            return Float((click(0.0, 1400) + click(0.28, 900)) * 0.7)
+            return Float((click(0.0, 540.0) + click(0.12, 410.0)) * 0.28)
         }
 
-        // Eliminated: short descending two-tone.
-        buffers[.eliminated] = makeBuffer(0.5) { t in
-            let f = t < 0.22 ? 660.0 : 440.0
-            let env = exp(-t * 4)
-            return Float(sin(2 * .pi * f * t) * env * 0.45)
-        }
+        buffers[.eliminated] = marimba(duration: 0.42, freqs: [392.00, 329.63], gain: 0.38)
     }
 }

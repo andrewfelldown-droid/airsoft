@@ -19,6 +19,23 @@ struct ContentView: View {
             ARViewport(engine: engine)
                 .ignoresSafeArea()
 
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { _ in
+                            if !screenFireHeld {
+                                screenFireHeld = true
+                                engine.triggerPressed()
+                            }
+                        }
+                        .onEnded { _ in
+                            screenFireHeld = false
+                            engine.triggerReleased()
+                        }
+                )
+
             // Damage vignette
             if engine.playerDamagePulse > 0 {
                 DamageVignette(trigger: engine.playerDamagePulse)
@@ -29,6 +46,7 @@ struct ContentView: View {
             VStack(spacing: 8) {
                 topBar
                 Spacer()
+                    .allowsHitTesting(false)
                 bottomBar
             }
             .padding(.horizontal, 10)
@@ -68,6 +86,7 @@ struct ContentView: View {
                     statusPill
                 }
                 HStack(spacing: 8) {
+                    modeSwitcher
                     Spacer(minLength: 0)
                     topButton(engine.meshMode.title, icon: "grid") { engine.cycleMeshMode() }
                     topButton("BOT EDITOR", icon: "slider.horizontal.3") { showEditor = true }
@@ -83,6 +102,8 @@ struct ContentView: View {
 
             healthPips
 
+            modeSwitcher
+
             Spacer(minLength: 4)
 
             statusPill
@@ -93,21 +114,50 @@ struct ContentView: View {
         }
     }
 
+    private var modeSwitcher: some View {
+        HStack(spacing: 0) {
+            ForEach(PlayMode.allCases) { mode in
+                Button {
+                    engine.setPlayMode(mode)
+                } label: {
+                    Text(mode.title)
+                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+                        .foregroundStyle(engine.playMode == mode ? .black : .white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(engine.playMode == mode ? accent : Color.clear, in: Capsule())
+                }
+            }
+        }
+        .padding(3)
+        .background(.black.opacity(0.55), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+    }
+
     private var scorePill: some View {
         HStack(spacing: 6) {
-        Text("YOU")
-            .foregroundStyle(accent)
-        Text("\(engine.playerScore)")
-        Text("—")
-            .foregroundStyle(.secondary)
-        Text("\(engine.botScore)")
-        Text("BOT")
-            .foregroundStyle(Color(red: 1, green: 0.35, blue: 0.3))
-    }
-    .font(.system(size: 14, weight: .heavy, design: .monospaced))
-    .padding(.horizontal, 10)
-    .padding(.vertical, 7)
-    .background(.black.opacity(0.55), in: Capsule())
+            if engine.playMode == .zombies {
+                Text("WAVE")
+                    .foregroundStyle(accent)
+                Text("\(engine.wave)")
+                Text("KILLS")
+                    .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.85))
+                Text("\(engine.kills)")
+            } else {
+                Text("YOU")
+                    .foregroundStyle(accent)
+                Text("\(engine.playerScore)")
+                Text("—")
+                    .foregroundStyle(.secondary)
+                Text("\(engine.botScore)")
+                Text("BOT")
+                    .foregroundStyle(Color(red: 1, green: 0.35, blue: 0.3))
+            }
+        }
+        .font(.system(size: 14, weight: .heavy, design: .monospaced))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.black.opacity(0.55), in: Capsule())
     }
 
     private var statusPill: some View {
@@ -205,8 +255,8 @@ struct ContentView: View {
 
             Button { engine.placeBotAtReticle() } label: {
                 VStack(spacing: 2) {
-                    Image(systemName: "figure.stand")
-                    Text(engine.botPlaced ? "MOVE BOT HERE" : "PLACE BOT HERE")
+                    Image(systemName: engine.playMode == .zombies ? "burst.fill" : "figure.stand")
+                    Text(placeButtonTitle)
                         .font(.system(size: 10, weight: .heavy, design: .rounded))
                 }
                 .foregroundStyle(.white)
@@ -290,6 +340,12 @@ struct ContentView: View {
     }
 
     @State private var fireHeld = false
+    @State private var screenFireHeld = false
+
+    private var placeButtonTitle: String {
+        if engine.playMode == .zombies { return "SPAWN WAVE" }
+        return engine.botPlaced ? "MOVE BOT HERE" : "PLACE BOT HERE"
+    }
 }
 
 struct DamageVignette: View {
