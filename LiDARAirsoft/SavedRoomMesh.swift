@@ -39,6 +39,9 @@ struct SavedRoomMeshFile: Codable {
     var version: Int
     var savedAt: TimeInterval
     var chunks: [SavedMeshChunk]
+    var rawTriangleCount: Int? = nil
+    var bakedTriangleCount: Int? = nil
+    var baked: Bool? = nil
 
     var triangleCount: Int {
         chunks.reduce(0) { $0 + $1.triangleCount }
@@ -47,23 +50,29 @@ struct SavedRoomMeshFile: Codable {
 
 struct RoomScanCoverage {
     var triangleCount: Int = 0
+    var rawTriangleCount: Int = 0
+    var bakedTriangleCount: Int = 0
     var floorPercent: Int = 0
     var wallPercent: Int = 0
     var ceilingPercent: Int = 0
+    var overallPercent: Int = 0
     var readinessPercent: Int = 0
     var readyToSave: Bool = false
 
     var summary: String {
+        let raw = rawTriangleCount > 0 ? rawTriangleCount : triangleCount
+        let baked = bakedTriangleCount > 0 ? bakedTriangleCount : triangleCount
         if readyToSave {
-            return "Ready to save · \(triangleCount) tris · floor \(floorPercent)% · walls \(wallPercent)%"
+            return "Ready to save · raw \(raw) · baked \(baked) · floor \(floorPercent)% · walls \(wallPercent)% · room \(overallPercent)%"
         }
-        return "Keep scanning · \(triangleCount) tris · floor \(floorPercent)% · walls \(wallPercent)%"
+        return "Keep scanning · raw \(raw) · baked \(baked) · floor \(floorPercent)% · walls \(wallPercent)% · room \(overallPercent)%"
     }
 }
 
 enum SavedRoomMeshStore {
     static let fileName = "saved_room_mesh.json"
     static let currentVersion = 1
+    static let bakedVersion = 2
 
     static func fileURL() -> URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -83,7 +92,15 @@ enum SavedRoomMeshStore {
                 chunks.append(chunk)
             }
         }
-        return SavedRoomMeshFile(version: Self.currentVersion, savedAt: Date().timeIntervalSince1970, chunks: chunks)
+        let rawCount = chunks.reduce(0) { $0 + $1.triangleCount }
+        return SavedRoomMeshFile(
+            version: Self.currentVersion,
+            savedAt: Date().timeIntervalSince1970,
+            chunks: chunks,
+            rawTriangleCount: rawCount,
+            bakedTriangleCount: rawCount,
+            baked: false
+        )
     }
 
     static func capture(_ anchor: ARMeshAnchor) -> SavedMeshChunk? {
@@ -151,7 +168,8 @@ enum SavedRoomMeshStore {
 
     static func load() throws -> SavedRoomMeshFile {
         let data = try Data(contentsOf: Self.fileURL())
-        return try JSONDecoder().decode(SavedRoomMeshFile.self, from: data)
+        let file = try JSONDecoder().decode(SavedRoomMeshFile.self, from: data)
+        return RoomScanBaker.bake(file: file)
     }
 
     static func makeMesh(from chunk: SavedMeshChunk) -> MeshResource? {
@@ -315,9 +333,12 @@ enum SavedRoomMeshStore {
         let ready = triangles >= 3500 && floorPercent >= 18 && wallPercent >= 22 && readiness >= 0.82
         return RoomScanCoverage(
             triangleCount: triangles,
+            rawTriangleCount: triangles,
+            bakedTriangleCount: triangles,
             floorPercent: min(100, floorPercent),
             wallPercent: min(100, wallPercent),
             ceilingPercent: min(100, ceilingPercent),
+            overallPercent: Int((readiness * 100).rounded()),
             readinessPercent: Int((readiness * 100).rounded()),
             readyToSave: ready
         )

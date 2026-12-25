@@ -252,6 +252,8 @@ final class RuinedParkourMotor {
     private var airDuration: Float = RuinedControlsCartridge.parkourAirTime
     private var flipU0: Float = 0
     private var didFlip = false
+    private var launchedJump = false
+    private var lastMoveAge: Float = 99
     private var wallNormal = SIMD3<Float>(0, 0, 1)
     private var wallTangent = SIMD3<Float>(1, 0, 0)
     private var wallRunTime: Float = 0
@@ -316,7 +318,12 @@ final class RuinedParkourMotor {
         let dt = GameMath.clamp(rawDt, 0, 0.05)
         if dt <= 0 { return }
 
-        lastMove = move
+        if simd_length(move) >= RuinedControlsCartridge.flipStillMagnitude {
+            lastMove = move
+            lastMoveAge = 0
+        } else {
+            lastMoveAge += dt
+        }
         wallKickCooldown = max(0, wallKickCooldown - dt)
         jumpBufferLeft = max(0, jumpBufferLeft - dt)
 
@@ -396,6 +403,8 @@ final class RuinedParkourMotor {
         grounded = true
         jumpQueued = false
         jumpBufferLeft = 0
+        launchedJump = false
+        lastMoveAge = 99
         isWallRunning = false
         wallRunTime = 0
         wallKickCooldown = 0
@@ -447,7 +456,7 @@ final class RuinedParkourMotor {
             wallJump(wish: wish, wishLen: wishLen)
             return
         }
-        if grounded {
+        if grounded || !launchedJump {
             jumpBufferLeft = 0
             launchJump()
             return
@@ -461,6 +470,7 @@ final class RuinedParkourMotor {
     private func launchJump() {
         verticalVelocity = RuinedControlsCartridge.jumpVelocity(for: height)
         grounded = false
+        launchedJump = true
         didFlip = false
         airTime = 0
         airDuration = RuinedControlsCartridge.parkourAirTime
@@ -472,25 +482,40 @@ final class RuinedParkourMotor {
     private func beginFlip(move: SIMD2<Float>, wish: SIMD3<Float>, wishLen: Float) {
         let u = GameMath.clamp(airTime / max(0.05, airDuration), 0, 1)
         if u > RuinedControlsCartridge.flipCloseU && grounded { return }
-        var fw = move.y
-        var rt = move.x
-        let mag = simd_length(SIMD2<Float>(fw, rt))
+        var stick = move
+        var mag = simd_length(stick)
+        if mag < RuinedControlsCartridge.flipStillMagnitude, lastMoveAge < 0.28 {
+            stick = lastMove
+            mag = simd_length(stick)
+        }
+        if mag < RuinedControlsCartridge.flipStillMagnitude {
+            let vel = SIMD3<Float>(horizontalVelocity.x, 0, horizontalVelocity.z)
+            let speedNow = simd_length(vel)
+            if speedNow > 0.04 {
+                let n = vel / speedNow
+                stick = SIMD2<Float>(simd_dot(n, cameraRightFlat), simd_dot(n, cameraForwardFlat))
+                mag = simd_length(stick)
+            }
+        }
         let still = mag < RuinedControlsCartridge.flipStillMagnitude
         if still {
-            fw = -1
-            rt = 0
-        } else if mag > 1e-4 {
-            fw /= mag
-            rt /= mag
+            verticalVelocity = max(verticalVelocity, RuinedControlsCartridge.jumpVelocity(for: height) * 0.42)
+            horizontalVelocity *= 0.35
+            flipKind = .none
+            flipAngle = 0
+            flipTime = 0
+            didFlip = true
+            _ = wish
+            _ = wishLen
+            _ = u
+            return
         }
+        var fw = stick.y / mag
+        var rt = stick.x / mag
         let speed = RuinedControlsCartridge.flipSpeed(for: height)
-        if still {
-            horizontalVelocity = .zero
-        } else {
-            let dir = cameraForwardFlat * fw + cameraRightFlat * rt
-            let n = GameMath.safeNormalize(dir, fallback: cameraForwardFlat)
-            horizontalVelocity = SIMD3<Float>(n.x, 0, n.z) * speed
-        }
+        let dir = cameraForwardFlat * fw + cameraRightFlat * rt
+        let n = GameMath.safeNormalize(dir, fallback: cameraForwardFlat)
+        horizontalVelocity = SIMD3<Float>(n.x, 0, n.z) * speed
         flipKind = classifyFlip(fw: fw, rt: rt)
         flipU0 = u
         flipTime = 0
@@ -516,6 +541,7 @@ final class RuinedParkourMotor {
     private func wallJump(wish: SIMD3<Float>, wishLen: Float) {
         isWallRunning = false
         grounded = false
+        launchedJump = true
         didFlip = false
         wallKickCooldown = RuinedControlsCartridge.wallKickCooldown
         verticalVelocity = RuinedControlsCartridge.wallKickUp(for: height)
@@ -623,6 +649,7 @@ final class RuinedParkourMotor {
                 next.y = floor.y + 0.004
                 verticalVelocity = 0
                 grounded = true
+                launchedJump = false
                 isWallRunning = false
                 didFlip = false
                 flipKind = .none

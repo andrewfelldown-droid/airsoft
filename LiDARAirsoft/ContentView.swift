@@ -212,7 +212,7 @@ struct ContentView: View {
                 Spacer(minLength: 0)
             }
             if engine.mirageActive {
-                Text(portrait ? "Stop to fire · Jump / wall-run · Double-tap left recall" : "Stop to fire   ·   Jump / wall-run   ·   Double-tap left recall")
+                Text(portrait ? "Stop to fire · Crosshair aim · Jump / wall-run · Double-tap left recall" : "Stop to fire   ·   Crosshair aim   ·   Jump / wall-run   ·   Double-tap left recall")
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.8))
                     .padding(.horizontal, 10)
@@ -351,22 +351,30 @@ struct ContentView: View {
     private var mirageReticle: some View {
         ZStack {
             Circle()
-                .stroke(Color.cyan.opacity(0.9), lineWidth: 1.5)
-                .frame(width: 26, height: 26)
+                .stroke(Color.white.opacity(0.92), lineWidth: 1.6)
+                .frame(width: 22, height: 22)
             Circle()
-                .fill(Color.cyan)
+                .fill(Color.white)
                 .frame(width: 3, height: 3)
+            ForEach(0..<4, id: \.self) { i in
+                Rectangle()
+                    .fill(Color.white.opacity(0.92))
+                    .frame(width: 1.5, height: 8)
+                    .offset(y: -18)
+                    .rotationEffect(.degrees(Double(i) * 90))
+            }
             if engine.hitmarker != .none {
+                let c: Color = engine.hitmarker == .ricochet ? .yellow : .white
                 ForEach(0..<4, id: \.self) { i in
                     Rectangle()
-                        .fill(Color.yellow)
+                        .fill(c)
                         .frame(width: 3, height: 12)
                         .offset(y: -13)
                         .rotationEffect(.degrees(45 + Double(i) * 90))
                 }
+                .shadow(color: c.opacity(0.8), radius: 3)
             }
         }
-        .offset(y: -18)
     }
 }
 
@@ -474,7 +482,7 @@ struct ScanRoomOverlay: View {
             Spacer()
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Walk the full room or hallway so LiDAR can map walls, floor, and cover. Save when Room Scan Coverage turns green. Range is tuned for 20–25 m halls.")
+                Text("Walk the full room or hallway so LiDAR can map walls, floor, and cover. Keep scanning until Room Scan Coverage reaches about 85–90% and turns green. You can still Save Map anytime. Range is tuned for 20–25 m halls.")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
                 statusLine("LiDAR mesh anchors", "\(engine.meshAnchorCount)")
@@ -492,9 +500,10 @@ struct ScanRoomOverlay: View {
                     }
                     .font(.system(size: 12, weight: .black, design: .rounded))
                     .foregroundStyle(engine.scanReadyToSave ? Color.black : Color.white)
-                    coverageLine("Mesh triangles", "\(engine.scanTriangleCount)")
+                    coverageLine("Raw / Baked tris", "\(engine.scanRawTriangleCount) / \(engine.scanBakedTriangleCount)")
                     coverageLine("Floor coverage", "\(engine.scanFloorPercent)%")
                     coverageLine("Wall coverage", "\(engine.scanWallPercent)%")
+                    coverageLine("Room coverage", "\(engine.scanOverallPercent)%")
                     Text(engine.scanCoverageText)
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundStyle(engine.scanReadyToSave ? Color.black.opacity(0.8) : Color.white.opacity(0.82))
