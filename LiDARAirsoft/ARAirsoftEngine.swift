@@ -82,6 +82,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private let mirageCamera = PerspectiveCamera()
     private let mirageSun = DirectionalLight()
     private let mirageFill = PointLight()
+    private let mirageFillOpposite = DirectionalLight()
     private var mirageMarker: ModelEntity?
     private var mirageGrenade: ModelEntity?
     private var grenadeStart = SIMD3<Float>(repeating: 0)
@@ -116,7 +117,10 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var bowFullTick = false
     private var loadedWorldMap: ARWorldMap?
     private var sessionStarted = false
+    private var sessionPaused = true
+    private var wantsSessionRunning = false
     private var pendingPlayAfterLoad = false
+    private var sessionRetryCount = 0
 
     private let worldMapFileName = "saved_world_map.arworldmap"
 
@@ -136,6 +140,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         arView.scene.addAnchor(duckAnchor)
         duckAnchor.addChild(ducks.root)
         arView.scene.addAnchor(markerAnchor)
+        arView.automaticallyConfigureSession = false
+        arView.cameraMode = .ar
+        arView.environment.background = .cameraFeed()
         setupMirageCameraRig()
 
         ballistics = BallisticsSystem(arView: arView)
@@ -234,21 +241,49 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     func start() {
         refreshSavedMapFlag()
-        runSession(reset: true, worldMap: nil)
+        wantsSessionRunning = true
+        if mirageThirdPerson {
+            attachMirageCameraRig()
+        } else {
+            restoreLiveARCamera()
+        }
+        let shouldReset = !sessionStarted
+        runSession(reset: shouldReset, worldMap: shouldReset ? nil : loadedWorldMap)
         sessionStarted = true
         sound.start()
-        phase = .mainMenu
-        statusText = lidarAvailable ? "Scan a room or hallway" : "No LiDAR — using detected planes"
+        if phase == .mainMenu {
+            statusText = lidarAvailable ? "Scan a room or hallway" : "No LiDAR — using detected planes"
+        }
     }
 
     func pause() {
+        wantsSessionRunning = false
         arView.session.pause()
+        sessionPaused = true
         triggerDown = false
         bowDrawing = false
         bowDrawProgress = 0
         moveStick = .zero
         lookStick = .zero
-        exitMirageThirdPerson()
+    }
+
+    func viewportDidAttach() {
+        arView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if wantsSessionRunning {
+            start()
+        } else {
+            restoreLiveARCameraIfIdle()
+        }
+    }
+
+    func viewportDidLayout() {
+        if mirageThirdPerson {
+            if arView.cameraMode != .nonAR || mirageCamera.parent == nil {
+                enterMirageThirdPerson()
+            }
+            return
+        }
+        restoreLiveARCameraIfIdle()
     }
 
     private func makeConfiguration(worldMap: ARWorldMap?) -> ARWorldTrackingConfiguration {
@@ -282,6 +317,8 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         let config = makeConfiguration(worldMap: worldMap)
         let options: ARSession.RunOptions = reset ? [.resetTracking, .removeExistingAnchors] : []
         arView.session.run(config, options: options)
+        sessionPaused = false
+        sessionRetryCount = 0
 
         var opts: ARView.Environment.SceneUnderstanding.Options = []
         opts.insert(.occlusion)
@@ -289,6 +326,13 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         opts.insert(.collision)
         opts.insert(.receivesLighting)
         arView.environment.sceneUnderstanding.options = opts
+        if mirageThirdPerson {
+            attachMirageCameraRig()
+            arView.cameraMode = .nonAR
+            arView.environment.background = .color(Self.mirageBackdrop)
+        } else {
+            restoreLiveARCamera()
+        }
         applyMeshMode()
         relocalizing = worldMap != nil
         if worldMap != nil {
@@ -524,6 +568,24 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     func session(_ session: ARSession, didFailWithError error: Error) {
         trackingText = "AR error"
+        sessionPaused = true
+        guard wantsSessionRunning, sessionRetryCount < 3 else { return }
+        sessionRetryCount += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self = self, self.wantsSessionRunning else { return }
+            self.runSession(reset: false, worldMap: self.loadedWorldMap)
+        }
+        _ = error
+    }
+
+    func sessionWasInterrupted(_ session: ARSession) {
+        sessionPaused = true
+        trackingText = "Camera interrupted"
+    }
+
+    func sessionInterruptionEnded(_ session: ARSession) {
+        guard wantsSessionRunning else { return }
+        runSession(reset: false, worldMap: loadedWorldMap)
     }
 
     private func handleAnchors(_ anchors: [ARAnchor]) {
@@ -638,15 +700,27 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     private func rebuildMeshVisual(_ mesh: ARMeshAnchor) {
         guard let resource = MeshGeometry.makeMesh(from: mesh.geometry) else { return }
-        var material = UnlitMaterial(color: UIColor(red: 0.2, green: 0.95, blue: 0.85, alpha: 1))
-        let opacity: Float = mirageThirdPerson ? 0.42 : 0.16
-        material.blending = .transparent(opacity: .init(floatLiteral: opacity))
+        let materials: [RealityKit.Material]
+        if mirageThirdPerson {
+            var lit = PhysicallyBasedMaterial()
+            lit.baseColor = .init(tint: UIColor(red: 0.55, green: 0.98, blue: 0.90, alpha: 1))
+            lit.roughness = .init(floatLiteral: 0.58)
+            lit.metallic = .init(floatLiteral: 0.04)
+            lit.emissiveColor = .init(color: UIColor(red: 0.18, green: 0.62, blue: 0.55, alpha: 1))
+            lit.emissiveIntensity = 0.85
+            lit.faceCulling = .none
+            materials = [lit]
+        } else {
+            var material = UnlitMaterial(color: UIColor(red: 0.2, green: 0.95, blue: 0.85, alpha: 1))
+            material.blending = .transparent(opacity: .init(floatLiteral: 0.16))
+            materials = [material]
+        }
         let model: ModelEntity
         if let existing = meshVisuals[mesh.identifier] {
             model = existing
-            model.model = ModelComponent(mesh: resource, materials: [material])
+            model.model = ModelComponent(mesh: resource, materials: materials)
         } else {
-            model = ModelEntity(mesh: resource, materials: [material])
+            model = ModelEntity(mesh: resource, materials: materials)
             model.name = "mirage-room"
             meshVisualRoot.addChild(model)
             meshVisuals[mesh.identifier] = model
@@ -1184,6 +1258,13 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             hudSyncTimer = 0
             syncStatus()
             refreshMapReady()
+            if mirageThirdPerson {
+                if mirageCamera.parent == nil || arView.cameraMode != .nonAR {
+                    enterMirageThirdPerson()
+                }
+            } else {
+                restoreLiveARCameraIfIdle()
+            }
         }
         _ = sessionStarted
         _ = pendingPlayAfterLoad
@@ -1192,22 +1273,65 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: - Mirage grenade, camera, timers
 
+    private static let mirageBackdrop = UIColor(red: 0.12, green: 0.16, blue: 0.20, alpha: 1)
+
     private func setupMirageCameraRig() {
         mirageCamera.camera.fieldOfViewInDegrees = 78
-        mirageSun.light.intensity = 4200
+        mirageSun.light.intensity = 14000
         mirageSun.light.color = .white
         mirageSun.shadow = .init()
-        mirageSun.shadow?.maximumDistance = 8
+        mirageSun.shadow?.maximumDistance = 10
         mirageSun.shadow?.depthBias = 1.5
-        mirageFill.light.intensity = 1800
-        mirageFill.light.attenuationRadius = 4
-        mirageFill.light.color = UIColor(red: 0.75, green: 0.9, blue: 1.0, alpha: 1)
-        mirageCamAnchor.addChild(mirageCamera)
+        mirageFill.light.intensity = 8000
+        mirageFill.light.attenuationRadius = 14
+        mirageFill.light.color = UIColor(red: 0.82, green: 0.93, blue: 1.0, alpha: 1)
+        mirageFillOpposite.light.intensity = 7000
+        mirageFillOpposite.light.color = UIColor(red: 0.95, green: 0.97, blue: 1.0, alpha: 1)
+        // Keep the virtual camera out of the AR scene until 3rd-person Mirage.
+        // A PerspectiveCamera left in an ARView scene can replace the live camera feed.
         mirageCamAnchor.addChild(mirageSun)
         mirageCamAnchor.addChild(mirageFill)
+        mirageCamAnchor.addChild(mirageFillOpposite)
         mirageCamAnchor.isEnabled = false
         arView.scene.addAnchor(mirageCamAnchor)
         mirageSun.look(at: SIMD3<Float>(0, 0, 0), from: SIMD3<Float>(0.6, 1.8, 0.4), relativeTo: nil)
+        mirageFillOpposite.look(at: SIMD3<Float>(0, 0, 0), from: SIMD3<Float>(-0.7, 1.1, -0.5), relativeTo: nil)
+    }
+
+    private func attachMirageCameraRig() {
+        if mirageCamera.parent !== mirageCamAnchor {
+            mirageCamera.removeFromParent()
+            mirageCamAnchor.addChild(mirageCamera)
+        }
+        mirageCamera.isEnabled = true
+        mirageCamAnchor.isEnabled = true
+        mirageSun.isEnabled = true
+        mirageFill.isEnabled = true
+        mirageFillOpposite.isEnabled = true
+    }
+
+    private func detachMirageCameraRig() {
+        mirageCamera.removeFromParent()
+        mirageCamera.isEnabled = false
+        mirageCamAnchor.isEnabled = false
+        mirageSun.isEnabled = false
+        mirageFill.isEnabled = false
+        mirageFillOpposite.isEnabled = false
+    }
+
+    private func restoreLiveARCamera() {
+        detachMirageCameraRig()
+        mirageThirdPerson = false
+        arView.cameraMode = .ar
+        arView.environment.background = .cameraFeed()
+    }
+
+    private func restoreLiveARCameraIfIdle() {
+        guard !mirageThirdPerson else { return }
+        if mirageCamera.parent != nil || arView.cameraMode != .ar {
+            restoreLiveARCamera()
+            applyMeshMode()
+        }
     }
 
     private func resolveGrenadeLanding() -> SIMD3<Float>? {
@@ -1381,28 +1505,33 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     private func enterMirageThirdPerson() {
         mirageThirdPerson = true
-        mirageCamAnchor.isEnabled = true
+        attachMirageCameraRig()
+        mirageCamPosition = suggestedMirageCameraPosition()
+        updateMirageCamera(dt: 1)
+        arView.environment.background = .color(Self.mirageBackdrop)
         arView.cameraMode = .nonAR
-        arView.environment.background = .color(UIColor(red: 0.035, green: 0.045, blue: 0.06, alpha: 1))
         applyMeshMode()
         for (id, anchor) in meshAnchorRefs {
             rebuildMeshVisual(anchor)
             _ = id
         }
-        mirageCamPosition = suggestedMirageCameraPosition()
-        updateMirageCamera(dt: 1)
+        if sessionPaused && wantsSessionRunning {
+            runSession(reset: false, worldMap: loadedWorldMap)
+        }
     }
 
     private func exitMirageThirdPerson() {
-        guard mirageThirdPerson || arView.cameraMode == .nonAR else {
-            mirageCamAnchor.isEnabled = false
-            return
-        }
-        mirageThirdPerson = false
-        mirageCamAnchor.isEnabled = false
-        arView.cameraMode = .ar
-        arView.environment.background = .cameraFeed()
+        let needsRestore = mirageThirdPerson || arView.cameraMode == .nonAR || mirageCamera.parent != nil
+        restoreLiveARCamera()
         applyMeshMode()
+        if meshMode == .subtle {
+            for (_, anchor) in meshAnchorRefs {
+                rebuildMeshVisual(anchor)
+            }
+        }
+        if needsRestore && wantsSessionRunning && sessionPaused {
+            runSession(reset: false, worldMap: loadedWorldMap)
+        }
     }
 
     private func suggestedMirageCameraPosition() -> SIMD3<Float> {
@@ -1436,6 +1565,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         }
         mirageFill.position = mirageCamPosition + SIMD3<Float>(0, 0.04, 0)
         mirageSun.look(at: mirage.position, from: mirage.position + SIMD3<Float>(0.35, 1.4, 0.25), relativeTo: nil)
+        mirageFillOpposite.look(at: mirage.position, from: mirage.position + SIMD3<Float>(-0.45, 0.9, -0.35), relativeTo: nil)
     }
 
     private func applyMirageAimAssist() {

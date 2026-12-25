@@ -5,12 +5,18 @@ import simd
 
 struct ARViewport: UIViewRepresentable {
     let engine: ARAirsoftEngine
-    func makeUIView(context: Context) -> ARView { engine.arView }
-    func updateUIView(_ uiView: ARView, context: Context) {}
+    func makeUIView(context: Context) -> ARView {
+        engine.viewportDidAttach()
+        return engine.arView
+    }
+    func updateUIView(_ uiView: ARView, context: Context) {
+        engine.viewportDidLayout()
+    }
 }
 
 struct ContentView: View {
     @StateObject private var engine = ARAirsoftEngine()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showSettings = false
     @State private var screenFireHeld = false
 
@@ -59,7 +65,18 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear { engine.start() }
-        .onDisappear { engine.pause() }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                engine.start()
+            case .background:
+                engine.pause()
+            case .inactive:
+                break
+            @unknown default:
+                break
+            }
+        }
         .sheet(isPresented: $showSettings, onDismiss: {
             engine.setHUDPaused(false)
         }) {
