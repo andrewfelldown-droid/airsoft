@@ -85,18 +85,11 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var meshAnchorRefs: [UUID: ARMeshAnchor] = [:]
     private var savedMeshVisuals: [UUID: ModelEntity] = [:]
     private let savedMeshCollider = SavedRoomMeshCollider()
-    private let scanCache = RoomScanCache()
     private var restoredSavedMesh = false
     private var coverageDirty = true
     private var lastCoverageElapsed: Float = -1
-    private var scanWalkPathLength: Float = 0
-    private var scanWalkMin: SIMD3<Float>? = nil
-    private var scanWalkMax: SIMD3<Float>? = nil
-    private var lastScanWalkSample: SIMD3<Float>? = nil
-    private var mirageRoomSignature: Int = -1
     private let meshVisualRoot = AnchorEntity(world: SIMD3<Float>(repeating: 0))
     private let savedMeshVisualRoot = AnchorEntity(world: SIMD3<Float>(repeating: 0))
-    private let mirageRoomRoot = AnchorEntity(world: SIMD3<Float>(repeating: 0))
     private let botAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
     private let mirageAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
     private let duckAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
@@ -159,8 +152,6 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         arView.renderOptions.insert(.disableMotionBlur)
         arView.scene.addAnchor(meshVisualRoot)
         arView.scene.addAnchor(savedMeshVisualRoot)
-        arView.scene.addAnchor(mirageRoomRoot)
-        mirageRoomRoot.isEnabled = false
         arView.scene.addAnchor(botAnchor)
         botAnchor.addChild(bot.root)
         arView.scene.addAnchor(mirageAnchor)
@@ -405,6 +396,8 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         phase = .scanRoom
         stopGameplay()
         statusText = "Walk the room or hallway to map it"
+        coverageDirty = true
+        refreshScanCoverage()
         sound.tap()
     }
 
@@ -444,28 +437,24 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             do {
                 let data = try NSKeyedArchiver.archivedData(withRootObject: worldMap, requiringSecureCoding: true)
                 try data.write(to: self.worldMapURL(), options: [.atomic])
-                self.rebakeLiveScanIfNeeded()
-                let bakedFile = self.scanCache.bakedFile()
-                if bakedFile.chunks.isEmpty && self.savedMeshCollider.isEmpty {
+                let meshFile = SavedRoomMeshStore.capture(from: Array(self.meshAnchorRefs.values))
+                if meshFile.chunks.isEmpty && self.savedMeshCollider.isEmpty {
                     self.savedMapAvailable = true
                     self.mapStatusText = "Saved tracking map — keep scanning for a solid mesh"
                     self.showCallout("MAP SAVED — MESH STILL THIN")
                 } else {
-                    let toSave = bakedFile.chunks.isEmpty
+                    let toSave = meshFile.chunks.isEmpty
                         ? SavedRoomMeshFile(
-                            version: SavedRoomMeshStore.bakedVersion,
+                            version: SavedRoomMeshStore.currentVersion,
                             savedAt: Date().timeIntervalSince1970,
-                            chunks: self.savedMeshCollider.chunks,
-                            rawTriangleCount: self.scanRawTriangleCount,
-                            bakedTriangleCount: self.savedMeshCollider.triangleCount,
-                            baked: true
+                            chunks: self.savedMeshCollider.chunks
                         )
-                        : bakedFile
+                        : meshFile
                     try SavedRoomMeshStore.save(toSave)
                     self.savedMeshCollider.replace(with: toSave)
                     self.savedMapAvailable = true
                     self.savedMeshAvailable = true
-                    self.mapStatusText = self.scanReadyToSave ? "Saved solid room scan" : "Saved map + baked mesh"
+                    self.mapStatusText = self.scanReadyToSave ? "Saved solid room scan" : "Saved map + mesh"
                     self.showCallout(self.scanReadyToSave ? "GOOD SCAN SAVED" : "MAP + MESH SAVED")
                 }
                 self.sound.tap()
@@ -494,8 +483,6 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             planePoints.removeAll()
             meshFloorPoints.removeAll()
             meshAnchorRefs.removeAll()
-            scanCache.clear()
-            resetScanWalk()
             for (_, v) in meshVisuals { v.removeFromParent() }
             meshVisuals.removeAll()
             meshAnchorCount = 0
@@ -543,36 +530,22 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func refreshScanCoverage() {
+        // Build 7 coverage is lightweight, but still skip it during live gameplay.
+        guard phase != .playing else { return }
         guard coverageDirty else { return }
         if lastCoverageElapsed >= 0 && elapsed - lastCoverageElapsed < 0.35 { return }
         coverageDirty = false
         lastCoverageElapsed = elapsed
         let mapped = mappingText == "Mapped"
         let coverage: RoomScanCoverage
-        if !scanCache.isEmpty {
-            coverage = RoomScanBaker.coverage(
-                baked: scanCache.bakedChunkList(),
-                rawTriangles: scanCache.rawTriangleCount,
-                mappingMapped: mapped,
-                walkPathLength: scanWalkPathLength,
-                walkMin: scanWalkMin,
-                walkMax: scanWalkMax,
-                restoredComplete: false
-            )
+        if !meshAnchorRefs.isEmpty {
+            coverage = SavedRoomMeshStore.coverage(from: Array(meshAnchorRefs.values), mappingMapped: mapped)
         } else if !savedMeshCollider.isEmpty {
-            coverage = RoomScanBaker.coverage(
-                baked: savedMeshCollider.chunks,
-                rawTriangles: savedMeshCollider.triangleCount,
-                mappingMapped: mapped,
-                walkPathLength: scanWalkPathLength,
-                walkMin: scanWalkMin,
-                walkMax: scanWalkMax,
-                restoredComplete: restoredSavedMesh
-            )
+            coverage = SavedRoomMeshStore.coverage(from: savedMeshCollider.chunks, mappingMapped: mapped)
         } else {
             coverage = RoomScanCoverage()
         }
-        if scanTriangleCount != coverage.bakedTriangleCount { scanTriangleCount = coverage.bakedTriangleCount }
+        if scanTriangleCount != coverage.triangleCount { scanTriangleCount = coverage.triangleCount }
         if scanRawTriangleCount != coverage.rawTriangleCount { scanRawTriangleCount = coverage.rawTriangleCount }
         if scanBakedTriangleCount != coverage.bakedTriangleCount { scanBakedTriangleCount = coverage.bakedTriangleCount }
         if scanFloorPercent != coverage.floorPercent { scanFloorPercent = coverage.floorPercent }
@@ -581,47 +554,6 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         if scanReadinessPercent != coverage.readinessPercent { scanReadinessPercent = coverage.readinessPercent }
         if scanReadyToSave != coverage.readyToSave { scanReadyToSave = coverage.readyToSave }
         if scanCoverageText != coverage.summary { scanCoverageText = coverage.summary }
-        if mirageThirdPerson, !scanCache.isEmpty {
-            savedMeshCollider.replace(with: scanCache.bakedFile())
-        }
-    }
-
-    private func rebakeLiveScanIfNeeded() {
-        for (_, anchor) in meshAnchorRefs {
-            scanCache.ingest(anchor)
-        }
-    }
-
-    private func resetScanWalk() {
-        scanWalkPathLength = 0
-        scanWalkMin = nil
-        scanWalkMax = nil
-        lastScanWalkSample = nil
-    }
-
-    private func noteScanWalkSample() {
-        guard !mirageThirdPerson else { return }
-        let p = cameraPosition
-        guard GameMath.isFinite(p) else { return }
-        if let last = lastScanWalkSample {
-            let step = simd_distance(SIMD3<Float>(p.x, 0, p.z), SIMD3<Float>(last.x, 0, last.z))
-            if step >= 0.18 {
-                scanWalkPathLength += step
-                lastScanWalkSample = p
-                coverageDirty = true
-            }
-        } else {
-            lastScanWalkSample = p
-        }
-        if var mn = scanWalkMin, var mx = scanWalkMax {
-            mn = simd_min(mn, p)
-            mx = simd_max(mx, p)
-            scanWalkMin = mn
-            scanWalkMax = mx
-        } else {
-            scanWalkMin = p
-            scanWalkMax = p
-        }
     }
 
     private func restoreSavedRoomMesh() {
@@ -640,7 +572,6 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             scanRawTriangleCount = file.rawTriangleCount ?? file.triangleCount
             scanBakedTriangleCount = file.bakedTriangleCount ?? file.triangleCount
             rebuildSavedMeshVisuals()
-            mirageRoomSignature = -1
             coverageDirty = true
             lastCoverageElapsed = -1
             refreshScanCoverage()
@@ -671,31 +602,8 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
                 savedMeshVisuals[chunk.identifier] = model
             }
             model.transform = Transform(matrix: chunk.matrix)
-            model.isEnabled = show && !mirageThirdPerson
+            model.isEnabled = show
         }
-    }
-
-    private func currentMirageRoomChunks() -> [SavedMeshChunk] {
-        if !scanCache.isEmpty {
-            return scanCache.bakedChunkList()
-        }
-        return savedMeshCollider.chunks
-    }
-
-    private func rebuildMirageRoomLookIfNeeded(force: Bool) {
-        let chunks = currentMirageRoomChunks()
-        var signature = chunks.count &* 1_000_003
-        signature ^= scanCache.bakedTriangleCount
-        signature ^= savedMeshCollider.triangleCount
-        if !force && signature == mirageRoomSignature && mirageRoomRoot.children.isEmpty == false {
-            mirageRoomRoot.isEnabled = mirageThirdPerson
-            return
-        }
-        mirageRoomSignature = signature
-        MirageRoomLook.rebuild(on: mirageRoomRoot, chunks: chunks)
-        mirageRoomRoot.isEnabled = mirageThirdPerson
-        for (_, e) in meshVisuals { e.isEnabled = false }
-        for (_, e) in savedMeshVisuals { e.isEnabled = false }
     }
 
     private func meshMaterials() -> [RealityKit.Material] {
@@ -746,10 +654,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         case .subtle, .off:
             arView.debugOptions.remove(.showSceneUnderstanding)
         }
-        let showSubtle = (meshMode == .subtle || restoredSavedMesh) && !mirageThirdPerson
+        let showSubtle = meshMode == .subtle || mirageThirdPerson || restoredSavedMesh
         for (_, e) in meshVisuals { e.isEnabled = showSubtle }
         for (_, e) in savedMeshVisuals { e.isEnabled = showSubtle }
-        mirageRoomRoot.isEnabled = mirageThirdPerson
         if showSubtle {
             for (id, anchor) in meshAnchorRefs where meshVisuals[id] == nil {
                 rebuildMeshVisual(anchor)
@@ -759,8 +666,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             }
         }
         if mirageThirdPerson {
-            arView.debugOptions.remove(.showSceneUnderstanding)
-            rebuildMirageRoomLookIfNeeded(force: false)
+            arView.debugOptions.insert(.showSceneUnderstanding)
         }
     }
 
@@ -768,7 +674,6 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         cameraTransform = frame.camera.transform
-        noteScanWalkSample()
         let previousMapping = mappingText
         switch frame.worldMappingStatus {
         case .notAvailable: mappingText = "Not mapped"
@@ -811,7 +716,6 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             planePoints.removeValue(forKey: a.identifier)
             meshFloorPoints.removeValue(forKey: a.identifier)
             meshAnchorRefs.removeValue(forKey: a.identifier)
-            scanCache.remove(id: a.identifier)
             if let v = meshVisuals.removeValue(forKey: a.identifier) { v.removeFromParent() }
         }
         floorCount = planePoints.count
@@ -851,9 +755,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             } else if let mesh = a as? ARMeshAnchor {
                 meshAnchorRefs[mesh.identifier] = mesh
                 meshFloorPoints[mesh.identifier] = sampleMeshFloor(mesh)
-                scanCache.ingest(mesh)
-                if meshMode == .subtle || restoredSavedMesh { rebuildMeshVisual(mesh) }
-                if mirageThirdPerson { mirageRoomSignature = -1 }
+                if meshMode == .subtle || mirageThirdPerson || restoredSavedMesh { rebuildMeshVisual(mesh) }
             }
         }
         floorCount = planePoints.count
@@ -969,7 +871,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             meshVisuals[mesh.identifier] = model
         }
         model.transform = Transform(matrix: mesh.transform)
-        model.isEnabled = (meshMode == .subtle || restoredSavedMesh) && !mirageThirdPerson
+        model.isEnabled = meshMode == .subtle || mirageThirdPerson || restoredSavedMesh
     }
 
     private func floorCandidates() -> [SIMD3<Float>] {
@@ -1614,7 +1516,6 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         mirageFillOpposite.isEnabled = false
         mirageSky.isEnabled = false
         mirageBounce.isEnabled = false
-        mirageRoomRoot.isEnabled = false
     }
 
     private func restoreLiveARCamera() {
@@ -1811,11 +1712,14 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         if !restoredSavedMesh && loadedWorldMap != nil && SavedRoomMeshStore.exists() {
             restoreSavedRoomMesh()
         }
-        if !scanCache.isEmpty {
-            savedMeshCollider.replace(with: scanCache.bakedFile())
-        }
         applyMeshMode()
-        rebuildMirageRoomLookIfNeeded(force: true)
+        if restoredSavedMesh || savedMeshAvailable {
+            rebuildSavedMeshVisuals()
+        }
+        for (id, anchor) in meshAnchorRefs {
+            rebuildMeshVisual(anchor)
+            _ = id
+        }
         if sessionPaused && wantsSessionRunning {
             runSession(reset: false, worldMap: loadedWorldMap)
         }
@@ -1870,7 +1774,6 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         mirageFillOpposite.look(at: mirage.position, from: mirage.position + SIMD3<Float>(-0.55, 0.85, -0.40), relativeTo: nil)
         mirageSky.look(at: mirage.position, from: mirage.position + SIMD3<Float>(0.05, 2.6, 0.08), relativeTo: nil)
         mirageBounce.look(at: mirage.position + SIMD3<Float>(0, 0.8, 0), from: mirage.position + SIMD3<Float>(0.0, -0.35, 0.15), relativeTo: nil)
-        rebuildMirageRoomLookIfNeeded(force: false)
     }
 
     private func updateMirageStopFire(dt: Float) {

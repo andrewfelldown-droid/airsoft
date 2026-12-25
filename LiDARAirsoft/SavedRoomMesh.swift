@@ -168,8 +168,7 @@ enum SavedRoomMeshStore {
 
     static func load() throws -> SavedRoomMeshFile {
         let data = try Data(contentsOf: Self.fileURL())
-        let file = try JSONDecoder().decode(SavedRoomMeshFile.self, from: data)
-        return RoomScanBaker.bake(file: file)
+        return try JSONDecoder().decode(SavedRoomMeshFile.self, from: data)
     }
 
     static func makeMesh(from chunk: SavedMeshChunk) -> MeshResource? {
