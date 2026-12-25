@@ -1416,7 +1416,8 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         if dist > 0.02 {
             let dir = delta / dist
             if let hit = nearestWorldHitFallback(origin: from, direction: dir, length: dist) {
-                cam = from + dir * max(0.05, hit.distance * 0.82)
+                let hitDistance = simd_distance(from, hit)
+                cam = from + dir * max(0.05, hitDistance * 0.82)
             }
         }
         return cam
