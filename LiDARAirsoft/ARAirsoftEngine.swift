@@ -270,10 +270,11 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             // ARMeshClassification: 1 = wall, 2 = floor, 3 = ceiling, 4 = table, 5 = seat
             if cls == 2 || cls == 4 || cls == 5 {
                 let vi = faces.vertexIndex(ofFace: f, vertex: 0)
-                let local = geo.vertex(at: vi)
-                let w = mesh.transform * SIMD4<Float>(local.x, local.y, local.z, 1)
-                let p = SIMD3<Float>(w.x, w.y, w.z)
-                if GameMath.isFinite(p) { pts.append(p) }
+                if let local = meshVertex(geo, at: vi) {
+                    let w = mesh.transform * SIMD4<Float>(local.x, local.y, local.z, 1)
+                    let p = SIMD3<Float>(w.x, w.y, w.z)
+                    if GameMath.isFinite(p) { pts.append(p) }
+                }
             }
             f += strideN
         }
@@ -284,6 +285,15 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         guard index >= 0, index < source.count else { return 0 }
         let ptr = source.buffer.contents().advanced(by: source.offset + source.stride * index)
         return ptr.assumingMemoryBound(to: UInt8.self).pointee
+    }
+
+    /// ARMeshGeometry has no vertex(at:) API; read SIMD3<Float> from the vertices buffer.
+    private func meshVertex(_ geo: ARMeshGeometry, at vi: UInt32) -> SIMD3<Float>? {
+        let vertices = geo.vertices
+        guard Int(vi) >= 0, Int(vi) < vertices.count else { return nil }
+        let ptr = vertices.buffer.contents().advanced(by: vertices.offset + vertices.stride * Int(vi))
+        let f = ptr.assumingMemoryBound(to: Float.self)
+        return SIMD3<Float>(f[0], f[1], f[2])
     }
 
     private func rebuildMeshVisual(_ mesh: ARMeshAnchor) {
@@ -586,7 +596,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             bot.update(dt: dt, playerPosition: cameraPosition)
         }
 
-        let radius = 0.26
+        let radius: Float = 0.26
         ballistics.update(dt: dt, cameraPosition: cameraPosition, playerHitRadius: radius)
 
         // Health regen
