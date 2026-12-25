@@ -109,21 +109,41 @@ final class BallisticsSystem {
     // MARK: - Spawning
 
     func fire(from origin: SIMD3<Float>, direction: SIMD3<Float>, speed: Float, owner: BBOwner) {
-        fireProjectile(from: origin, direction: direction, speed: speed, owner: owner, isArrow: false, isSlingshot: false, draw: 1, damage: 1)
+        fireProjectile(from: origin, direction: direction, speed: speed, owner: owner, isArrow: false, isSlingshot: false, draw: 1, damage: 1, gravityOverride: nil)
     }
 
     func fireSlingshot(from origin: SIMD3<Float>, direction: SIMD3<Float>) {
-        fireProjectile(from: origin, direction: direction, speed: 9.2, owner: .bot, isArrow: false, isSlingshot: true, draw: 0.4, damage: 1)
+        fireProjectile(from: origin, direction: direction, speed: 9.2, owner: .bot, isArrow: false, isSlingshot: true, draw: 0.4, damage: 1, gravityOverride: nil)
     }
 
-    func fireArrow(from origin: SIMD3<Float>, direction: SIMD3<Float>, draw: Float) {
+    func fireArrow(from origin: SIMD3<Float>, direction: SIMD3<Float>, draw: Float, mirageSkillShot: Bool = false) {
         let d = GameMath.clamp(draw, 0, 1)
-        let speed = WeaponKind.bowLaunchSpeed(draw: d)
+        let speed = mirageSkillShot ? 27.5 : WeaponKind.bowLaunchSpeed(draw: d)
         let damage = d >= 0.98 ? 2 : 1
-        fireProjectile(from: origin, direction: direction, speed: speed, owner: .player, isArrow: true, isSlingshot: false, draw: d, damage: damage)
+        fireProjectile(
+            from: origin,
+            direction: direction,
+            speed: speed,
+            owner: .player,
+            isArrow: true,
+            isSlingshot: false,
+            draw: d,
+            damage: damage,
+            gravityOverride: mirageSkillShot ? -4.4 : nil
+        )
     }
 
-    private func fireProjectile(from origin: SIMD3<Float>, direction: SIMD3<Float>, speed: Float, owner: BBOwner, isArrow: Bool, isSlingshot: Bool, draw: Float, damage: Int) {
+    private func fireProjectile(
+        from origin: SIMD3<Float>,
+        direction: SIMD3<Float>,
+        speed: Float,
+        owner: BBOwner,
+        isArrow: Bool,
+        isSlingshot: Bool,
+        draw: Float,
+        damage: Int,
+        gravityOverride: Float? = nil
+    ) {
         guard GameMath.isFinite(origin) else { return }
         if bbs.count >= maxBBs {
             if let vis = bbs.first?.visual { vis.removeFromParent() }
@@ -141,7 +161,7 @@ final class BallisticsSystem {
         let gravity: Float
         let hop: Float
         if isArrow {
-            gravity = WeaponKind.bowGravity(draw: draw)
+            gravity = gravityOverride ?? WeaponKind.bowGravity(draw: draw)
             hop = 0
         } else if isSlingshot {
             gravity = -9.8
@@ -467,7 +487,7 @@ final class BallisticsSystem {
     private func isEffectEntity(_ entity: Entity) -> Bool {
         var e: Entity? = entity
         while let cur = e {
-            if cur.name == "fx" || cur.name == "splatter" || cur.name == "arrow" || cur.name == "portal" || cur.name == "mirage-marker" || cur.name == "mirage-grenade" || cur.name == "mirage-room" || cur.name == "mirage-character" { return true }
+            if cur.name == "fx" || cur.name == "splatter" || cur.name == "arrow" || cur.name == "portal" || cur.name == "mirage-marker" || cur.name == "mirage-grenade" || cur.name == "mirage-room" || cur.name == "mirage-room-edge" || cur.name == "mirage-character" { return true }
             e = cur.parent
         }
         return false

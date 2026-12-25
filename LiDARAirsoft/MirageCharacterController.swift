@@ -157,21 +157,23 @@ final class MirageCharacterController {
     private func flipOrientation(kind: RuinedFlipKind, angle: Float) -> simd_quatf {
         switch kind {
         case .front:
-            return simd_quatf(angle: angle, axis: SIMD3<Float>(1, 0, 0))
-        case .back:
+            // Character forward is local -Z. Negative pitch around +X sends the head over the nose.
             return simd_quatf(angle: -angle, axis: SIMD3<Float>(1, 0, 0))
+        case .back:
+            return simd_quatf(angle: angle, axis: SIMD3<Float>(1, 0, 0))
         case .sideLeft:
-            return simd_quatf(angle: -angle, axis: SIMD3<Float>(0, 0, 1))
-        case .sideRight:
+            // Positive roll around +Z sends the head toward local -X (left).
             return simd_quatf(angle: angle, axis: SIMD3<Float>(0, 0, 1))
+        case .sideRight:
+            return simd_quatf(angle: -angle, axis: SIMD3<Float>(0, 0, 1))
         case .offAxisFrontRight:
-            return simd_quatf(angle: angle, axis: GameMath.safeNormalize(SIMD3<Float>(1, 0, -1), fallback: SIMD3<Float>(1, 0, 0)))
-        case .offAxisFrontLeft:
-            return simd_quatf(angle: angle, axis: GameMath.safeNormalize(SIMD3<Float>(1, 0, 1), fallback: SIMD3<Float>(1, 0, 0)))
-        case .offAxisBackRight:
-            return simd_quatf(angle: -angle, axis: GameMath.safeNormalize(SIMD3<Float>(1, 0, 1), fallback: SIMD3<Float>(1, 0, 0)))
-        case .offAxisBackLeft:
             return simd_quatf(angle: -angle, axis: GameMath.safeNormalize(SIMD3<Float>(1, 0, -1), fallback: SIMD3<Float>(1, 0, 0)))
+        case .offAxisFrontLeft:
+            return simd_quatf(angle: -angle, axis: GameMath.safeNormalize(SIMD3<Float>(1, 0, 1), fallback: SIMD3<Float>(1, 0, 0)))
+        case .offAxisBackRight:
+            return simd_quatf(angle: angle, axis: GameMath.safeNormalize(SIMD3<Float>(1, 0, 1), fallback: SIMD3<Float>(1, 0, 0)))
+        case .offAxisBackLeft:
+            return simd_quatf(angle: angle, axis: GameMath.safeNormalize(SIMD3<Float>(1, 0, -1), fallback: SIMD3<Float>(1, 0, 0)))
         case .none:
             return simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
         }

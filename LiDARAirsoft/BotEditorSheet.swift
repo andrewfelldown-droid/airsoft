@@ -105,7 +105,7 @@ struct BotEditorSheet: View {
                 } header: {
                     Text("Mirage")
                 } footer: {
-                    Text("Cooldown starts after recall or expire. Duration 61 is Unlimited. While small, stop moving to auto-fire. Double-tap left throws a Mirage Grenade in Soldier, Sniper, Duck Hunt, and Mirage Test. Right stick look is standard: drag right to look right, drag up to look up.")
+                    Text("Cooldown starts after recall or expire. Duration 61 is Unlimited. While small, stop moving to fire along the center crosshair. Double-tap left throws a Mirage Grenade in Soldier, Sniper, Duck Hunt, and Mirage Test. Right stick look is standard: drag right to look right, drag up to look up.")
                 }
 
                 Section("Feedback") {
