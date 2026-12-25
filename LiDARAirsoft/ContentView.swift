@@ -427,7 +427,7 @@ struct MainMenuOverlay: View {
             }
 
             HStack {
-                Text(engine.savedMapAvailable ? "Saved map available" : "No saved map")
+                Text(engine.savedMapAvailable ? (engine.savedMeshAvailable ? "Saved room scan available" : "Saved map available") : "No saved map")
                 Spacer()
                 Text("Mesh \(engine.meshAnchorCount)")
                 Text(engine.trackingText)
@@ -474,7 +474,7 @@ struct ScanRoomOverlay: View {
             Spacer()
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Walk the full room or hallway so LiDAR can map walls, floor, and cover. Range is tuned for 20–25 m halls.")
+                Text("Walk the full room or hallway so LiDAR can map walls, floor, and cover. Save when Room Scan Coverage turns green. Range is tuned for 20–25 m halls.")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
                 statusLine("LiDAR mesh anchors", "\(engine.meshAnchorCount)")
@@ -483,6 +483,33 @@ struct ScanRoomOverlay: View {
                 statusLine("Tracking", engine.relocalizing ? "Relocalizing" : engine.trackingText)
                 statusLine("Saved map", engine.savedMapAvailable ? engine.mapStatusText : "No saved map")
                 statusLine("Ready", engine.mapReady ? "Yes — PLAY unlocked" : "Keep scanning")
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Room Scan Coverage")
+                        Spacer()
+                        Text(engine.scanReadyToSave ? "READY TO SAVE" : "\(engine.scanReadinessPercent)%")
+                    }
+                    .font(.system(size: 12, weight: .black, design: .rounded))
+                    .foregroundStyle(engine.scanReadyToSave ? Color.black : Color.white)
+                    coverageLine("Mesh triangles", "\(engine.scanTriangleCount)")
+                    coverageLine("Floor coverage", "\(engine.scanFloorPercent)%")
+                    coverageLine("Wall coverage", "\(engine.scanWallPercent)%")
+                    Text(engine.scanCoverageText)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(engine.scanReadyToSave ? Color.black.opacity(0.8) : Color.white.opacity(0.82))
+                    GeometryReader { bar in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.14))
+                            Capsule()
+                                .fill(engine.scanReadyToSave ? Color.black.opacity(0.55) : accent)
+                                .frame(width: bar.size.width * CGFloat(engine.scanReadinessPercent) / 100)
+                        }
+                    }
+                    .frame(height: 8)
+                }
+                .padding(10)
+                .background(engine.scanReadyToSave ? accent : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -492,11 +519,11 @@ struct ScanRoomOverlay: View {
                 Button { engine.saveWorldMap() } label: {
                     Text("SAVE MAP")
                         .font(.system(size: 13, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(engine.scanReadyToSave ? .black : .white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                        .background(.black.opacity(0.62), in: Capsule())
-                        .overlay(Capsule().stroke(.white.opacity(0.2), lineWidth: 1))
+                        .background(engine.scanReadyToSave ? accent : Color.black.opacity(0.62), in: Capsule())
+                        .overlay(Capsule().stroke(engine.scanReadyToSave ? accent : Color.white.opacity(0.2), lineWidth: 1))
                 }
                 Button { engine.loadWorldMap() } label: {
                     Text("LOAD MAP")
@@ -534,6 +561,17 @@ struct ScanRoomOverlay: View {
         }
         .font(.system(size: 12, weight: .bold, design: .rounded))
     }
+
+    private func coverageLine(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+                .foregroundStyle(engine.scanReadyToSave ? Color.black.opacity(0.7) : Color.white.opacity(0.7))
+            Spacer()
+            Text(value)
+                .foregroundStyle(engine.scanReadyToSave ? Color.black : Color.white)
+        }
+        .font(.system(size: 12, weight: .bold, design: .rounded))
+    }
 }
 
 struct PlayCombatOverlay: View {
@@ -541,8 +579,7 @@ struct PlayCombatOverlay: View {
     @Binding var screenFireHeld: Bool
     @State private var touchBegan: Date? = nil
     @State private var touchStart: CGPoint = .zero
-    @State private var lastLeftTap: Date = .distantPast
-    @State private var pendingLeftTap = false
+    @State private var leftTaps = RuinedTapTracker()
 
     var body: some View {
         GeometryReader { geo in
@@ -554,6 +591,9 @@ struct PlayCombatOverlay: View {
                             if touchBegan == nil {
                                 touchBegan = Date()
                                 touchStart = value.startLocation
+                                if RuinedControlsCartridge.isLeftHalf(x: value.startLocation.x, width: geo.size.width) {
+                                    leftTaps.begin(now: Date().timeIntervalSince1970)
+                                }
                             }
                             let held = Date().timeIntervalSince(touchBegan ?? Date())
                             let moved = hypot(value.translation.width, value.translation.height)
@@ -573,17 +613,14 @@ struct PlayCombatOverlay: View {
                             if screenFireHeld {
                                 screenFireHeld = false
                                 engine.triggerReleased()
-                            } else if leftSide && held < 0.28 && moved < 18 {
-                                let now = Date()
-                                if pendingLeftTap && now.timeIntervalSince(lastLeftTap) < 0.34 {
-                                    pendingLeftTap = false
-                                    lastLeftTap = .distantPast
+                            } else if leftSide && held < RuinedControlsCartridge.tapMaxHold && moved < RuinedControlsCartridge.tapMoveSlop {
+                                leftTaps.noteMove(moved)
+                                if leftTaps.end(now: Date().timeIntervalSince1970) {
                                     engine.cancelBowDraw()
                                     engine.throwMirageGrenade()
-                                } else {
-                                    pendingLeftTap = true
-                                    lastLeftTap = now
                                 }
+                            } else if leftSide {
+                                leftTaps.lastTap = 0
                             } else if !leftSide && held < 0.22 && moved < 16 {
                                 engine.triggerPressed()
                                 engine.triggerReleased()
@@ -599,10 +636,8 @@ struct MirageControlsOverlay: View {
     @ObservedObject var engine: ARAirsoftEngine
     @State private var leftOrigin: CGPoint? = nil
     @State private var rightOrigin: CGPoint? = nil
-    @State private var leftLastTap: Date = .distantPast
-    @State private var rightLastTap: Date = .distantPast
-    @State private var leftMoved = false
-    @State private var rightMoved = false
+    @State private var leftTaps = RuinedTapTracker()
+    @State private var rightTaps = RuinedTapTracker()
 
     var body: some View {
         GeometryReader { geo in
@@ -625,7 +660,7 @@ struct MirageControlsOverlay: View {
                 Circle()
                     .fill(Color.white.opacity(0.28))
                     .frame(width: 36, height: 36)
-                    .position(knobPosition(origin: origin, stick: isLeft ? engine.moveStick : engine.lookStick))
+                    .position(RuinedControlsCartridge.knobPosition(origin: origin, stick: isLeft ? engine.moveStick : engine.lookStick))
             }
         }
         .contentShape(Rectangle())
@@ -633,53 +668,38 @@ struct MirageControlsOverlay: View {
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
                     if isLeft {
-                        if leftOrigin == nil { leftOrigin = value.startLocation }
-                        leftMoved = leftMoved || hypot(value.translation.width, value.translation.height) > 12
-                        engine.moveStick = stickVector(from: leftOrigin ?? value.startLocation, to: value.location)
+                        if leftOrigin == nil {
+                            leftOrigin = value.startLocation
+                            leftTaps.begin(now: Date().timeIntervalSince1970)
+                        }
+                        leftTaps.noteMove(hypot(value.translation.width, value.translation.height))
+                        engine.moveStick = RuinedControlsCartridge.stickVector(from: leftOrigin ?? value.startLocation, to: value.location)
                     } else {
-                        if rightOrigin == nil { rightOrigin = value.startLocation }
-                        rightMoved = rightMoved || hypot(value.translation.width, value.translation.height) > 12
-                        engine.lookStick = stickVector(from: rightOrigin ?? value.startLocation, to: value.location)
+                        if rightOrigin == nil {
+                            rightOrigin = value.startLocation
+                            rightTaps.begin(now: Date().timeIntervalSince1970)
+                        }
+                        rightTaps.noteMove(hypot(value.translation.width, value.translation.height))
+                        engine.lookStick = RuinedControlsCartridge.stickVector(from: rightOrigin ?? value.startLocation, to: value.location)
                     }
                 }
                 .onEnded { _ in
                     if isLeft {
-                        let now = Date()
-                        if !leftMoved && now.timeIntervalSince(leftLastTap) < 0.32 {
+                        if leftTaps.end(now: Date().timeIntervalSince1970) {
                             engine.recallMirage()
                         }
-                        leftLastTap = now
-                        leftMoved = false
                         leftOrigin = nil
                         engine.moveStick = .zero
                     } else {
-                        let now = Date()
-                        if !rightMoved && now.timeIntervalSince(rightLastTap) < 0.32 {
+                        if rightTaps.end(now: Date().timeIntervalSince1970) {
                             engine.mirageJump()
                         }
-                        rightLastTap = now
-                        rightMoved = false
                         rightOrigin = nil
                         engine.lookStick = .zero
                     }
                 }
         )
         .frame(width: size.width * 0.5, height: size.height)
-    }
-
-    private func stickVector(from origin: CGPoint, to point: CGPoint) -> SIMD2<Float> {
-        let dx = Float(point.x - origin.x)
-        let dy = Float(point.y - origin.y)
-        let maxR: Float = 56
-        var v = SIMD2<Float>(dx / maxR, -dy / maxR)
-        let len = simd_length(v)
-        if len > 1 { v /= len }
-        if len < 0.08 { return .zero }
-        return v
-    }
-
-    private func knobPosition(origin: CGPoint, stick: SIMD2<Float>) -> CGPoint {
-        CGPoint(x: origin.x + CGFloat(stick.x) * 40, y: origin.y - CGFloat(stick.y) * 40)
     }
 }
 
@@ -745,6 +765,7 @@ struct PlaySettingsSheet: View {
                            in: GameSettings.minMirageDuration...GameSettings.mirageDurationUnlimited,
                            step: 1)
                         .tint(accent)
+                    Toggle("Invert Right Stick", isOn: $settings.invertRightStick)
                 }
 
                 Section("Bot Size") {
