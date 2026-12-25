@@ -777,6 +777,35 @@ struct PlaySettingsSheet: View {
                     Toggle("Invert Right Stick", isOn: $settings.invertRightStick)
                 }
 
+                Section {
+                    HStack {
+                        Text("Duck Size")
+                        Spacer()
+                        Text(String(format: "%.2fx", Double(settings.duckScale)))
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: $settings.duckScale,
+                           in: GameSettings.minDuckScale...GameSettings.maxDuckScale,
+                           step: 0.05)
+                        .tint(accent)
+                    HStack {
+                        Text("FOV")
+                        Spacer()
+                        Text(String(format: "%.0f°", Double(settings.fieldOfView)))
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: $settings.fieldOfView,
+                           in: GameSettings.minFOV...GameSettings.maxFOV,
+                           step: 1)
+                        .tint(accent)
+                } header: {
+                    Text("Mod Menu")
+                } footer: {
+                    Text("Duck Size scales flying ducks live. FOV changes the 3rd-person Mirage camera immediately. In AR and Duck Hunt, FOV leaves tracking alone and instead tunes distant target size and spawn distance so a wider FOV feels farther away.")
+                }
+
                 Section("Bot Size") {
                     HStack {
                         Text("Size")

@@ -352,6 +352,8 @@ final class GameSettings: ObservableObject {
     @Published var mirageCooldown: Float = 8
     @Published var mirageDuration: Float = 20
     @Published var invertRightStick: Bool = false
+    @Published var duckScale: Float = GameSettings.defaultDuckScale
+    @Published var fieldOfView: Float = GameSettings.defaultFOV
 
     static let minBotHeight: Float = 0.15
     static let maxBotHeight: Float = 1.85
@@ -362,6 +364,12 @@ final class GameSettings: ObservableObject {
     static let minMirageDuration: Float = 5
     static let maxMirageDuration: Float = 60
     static let mirageDurationUnlimited: Float = 61
+    static let minDuckScale: Float = 0.30
+    static let maxDuckScale: Float = 1.50
+    static let defaultDuckScale: Float = 0.60
+    static let minFOV: Float = 45
+    static let maxFOV: Float = 105
+    static let defaultFOV: Float = 75
 
     var mirageDurationIsUnlimited: Bool { mirageDuration >= Self.maxMirageDuration + 0.5 }
 }

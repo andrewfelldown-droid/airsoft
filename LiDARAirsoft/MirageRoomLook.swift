@@ -49,8 +49,9 @@ enum MirageRoomLook {
 
         for hue in 0..<Self.hueBucketCount {
             guard let accum = hueBuckets[hue], let mesh = accum.makeMesh(name: "mirage-edge-\(hue)") else { continue }
-            var mat = UnlitMaterial(color: rainbowColor(hue: Float(hue) / Float(Self.hueBucketCount)))
-            mat.faceCulling = .none
+            // UnlitMaterial.faceCulling is iOS 18+. Keep iOS 17 compiling and draw
+            // double-sided edge ribbons so rainbow wires stay visible from both sides.
+            let mat = UnlitMaterial(color: rainbowColor(hue: Float(hue) / Float(Self.hueBucketCount)))
             let model = ModelEntity(mesh: mesh, materials: [mat])
             model.name = "mirage-room-edge"
             root.addChild(model)
@@ -267,6 +268,8 @@ private struct MeshAccum {
         let p3 = b - side
         appendTriangle(p0, p1, p2, normal: n)
         appendTriangle(p0, p2, p3, normal: n)
+        appendTriangle(p0, p2, p1, normal: -n)
+        appendTriangle(p0, p3, p2, normal: -n)
     }
 
     func makeMesh(name: String) -> MeshResource? {
