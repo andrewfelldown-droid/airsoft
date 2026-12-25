@@ -1,0 +1,325 @@
+import Foundation
+import UIKit
+import simd
+
+// MARK: - Weapons
+
+enum WeaponKind: String, CaseIterable, Identifiable, Codable {
+    case pistol
+    case smg
+    case carbine
+    case shotgun
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pistol: return "Pistol"
+        case .smg: return "SMG"
+        case .carbine: return "Carbine"
+        case .shotgun: return "Shotgun"
+        }
+    }
+
+    var botTitle: String {
+        switch self {
+        case .pistol: return "Pistol"
+        case .smg: return "SMG"
+        case .carbine: return "Rifle"
+        case .shotgun: return "Shotgun"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .pistol: return "PST"
+        case .smg: return "SMG"
+        case .carbine: return "M4"
+        case .shotgun: return "SG"
+        }
+    }
+
+    var magazineSize: Int {
+        switch self {
+        case .pistol: return 15
+        case .smg: return 35
+        case .carbine: return 30
+        case .shotgun: return 6
+        }
+    }
+
+    /// Seconds between shots.
+    var fireInterval: Float {
+        switch self {
+        case .pistol: return 0.24
+        case .smg: return 0.075
+        case .carbine: return 0.105
+        case .shotgun: return 0.85
+        }
+    }
+
+    var automatic: Bool {
+        switch self {
+        case .pistol, .shotgun: return false
+        case .smg, .carbine: return true
+        }
+    }
+
+    var pellets: Int { self == .shotgun ? 3 : 1 }
+
+    /// Pellet spread half-angle in radians.
+    var spread: Float {
+        switch self {
+        case .pistol: return 0.006
+        case .smg: return 0.022
+        case .carbine: return 0.012
+        case .shotgun: return 0.055
+        }
+    }
+
+    /// Muzzle velocity in m/s (game-tuned so tracers are visible and readable).
+    var muzzleSpeed: Float {
+        switch self {
+        case .pistol: return 24
+        case .smg: return 26
+        case .carbine: return 32
+        case .shotgun: return 22
+        }
+    }
+
+    var reloadTime: Float {
+        switch self {
+        case .pistol: return 1.3
+        case .smg: return 1.7
+        case .carbine: return 1.9
+        case .shotgun: return 2.4
+        }
+    }
+
+    /// Bot burst length.
+    var botBurst: Int {
+        switch self {
+        case .pistol: return 2
+        case .smg: return 5
+        case .carbine: return 3
+        case .shotgun: return 1
+        }
+    }
+}
+
+// MARK: - Bot editor options
+
+enum Difficulty: String, CaseIterable, Identifiable, Codable {
+    case rookie, tactical, veteran, milsimPro
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .rookie: return "Rookie"
+        case .tactical: return "Tactical"
+        case .veteran: return "Veteran"
+        case .milsimPro: return "Milsim Pro"
+        }
+    }
+    /// Seconds before the bot reacts to seeing the player.
+    var reactionTime: Float {
+        switch self {
+        case .rookie: return 1.15
+        case .tactical: return 0.75
+        case .veteran: return 0.48
+        case .milsimPro: return 0.30
+        }
+    }
+    /// Aim error half-angle (radians) at the moment of firing.
+    var aimError: Float {
+        switch self {
+        case .rookie: return 0.075
+        case .tactical: return 0.045
+        case .veteran: return 0.026
+        case .milsimPro: return 0.014
+        }
+    }
+    var burstScale: Float {
+        switch self {
+        case .rookie: return 0.6
+        case .tactical: return 1.0
+        case .veteran: return 1.2
+        case .milsimPro: return 1.5
+        }
+    }
+    /// Pause between bursts.
+    var burstPause: Float {
+        switch self {
+        case .rookie: return 1.3
+        case .tactical: return 0.9
+        case .veteran: return 0.65
+        case .milsimPro: return 0.45
+        }
+    }
+}
+
+enum Playstyle: String, CaseIterable, Identifiable, Codable {
+    case coverCamper, balanced, flanker, rusher
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .coverCamper: return "Cover Camper"
+        case .balanced: return "Balanced"
+        case .flanker: return "Flanker"
+        case .rusher: return "Rusher"
+        }
+    }
+    /// How long the bot holds cover between peeks.
+    var coverHold: Float {
+        switch self {
+        case .coverCamper: return 2.6
+        case .balanced: return 1.6
+        case .flanker: return 1.1
+        case .rusher: return 0.6
+        }
+    }
+    /// Chance to relocate / flank after a peek.
+    var relocateChance: Float {
+        switch self {
+        case .coverCamper: return 0.15
+        case .balanced: return 0.4
+        case .flanker: return 0.8
+        case .rusher: return 0.6
+        }
+    }
+}
+
+enum MatchRules: String, CaseIterable, Identifiable, Codable {
+    case threeHit, oneHit
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .threeHit: return "3-Hit Tactical"
+        case .oneHit: return "1-Hit Milsim"
+        }
+    }
+    var hitsToEliminate: Int { self == .oneHit ? 1 : 3 }
+}
+
+enum MeshDisplayMode: String, CaseIterable, Identifiable, Codable {
+    case wireframe, subtle, off
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .wireframe: return "Wireframe"
+        case .subtle: return "Subtle"
+        case .off: return "Mesh Off"
+        }
+    }
+    var next: MeshDisplayMode {
+        switch self {
+        case .wireframe: return .subtle
+        case .subtle: return .off
+        case .off: return .wireframe
+        }
+    }
+}
+
+enum BotState: String {
+    case idle = "Standing by"
+    case patrol = "Patrolling"
+    case moveToCover = "Moving to cover"
+    case inCover = "In cover"
+    case peekAndFire = "Engaging"
+    case flank = "Flanking"
+    case rush = "Rushing"
+    case reload = "Reloading"
+    case hitReact = "Hit"
+    case eliminated = "Eliminated"
+}
+
+/// Live-tunable match settings from the Bot Editor.
+final class GameSettings: ObservableObject {
+    @Published var botHeight: Float = 1.75
+    @Published var difficulty: Difficulty = .tactical
+    @Published var botWeapon: WeaponKind = .carbine
+    @Published var playstyle: Playstyle = .balanced
+    @Published var rules: MatchRules = .threeHit
+    @Published var maxBounces: Int = 3
+    @Published var healthRegen: Bool = true
+    @Published var soundOn: Bool = true
+    @Published var hapticsOn: Bool = true
+
+    static let minBotHeight: Float = 0.15
+    static let maxBotHeight: Float = 1.85
+}
+
+// MARK: - Math helpers
+
+enum GameMath {
+    static func isFinite(_ v: SIMD3<Float>) -> Bool {
+        return v.x.isFinite && v.y.isFinite && v.z.isFinite
+    }
+
+    static func safeNormalize(_ v: SIMD3<Float>, fallback: SIMD3<Float> = SIMD3<Float>(0, 0, -1)) -> SIMD3<Float> {
+        guard isFinite(v) else { return fallback }
+        let l = simd_length(v)
+        guard l.isFinite, l > 1e-5 else { return fallback }
+        return v / l
+    }
+
+    static func position(of m: simd_float4x4) -> SIMD3<Float> {
+        return SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+    }
+
+    static func cameraForward(_ m: simd_float4x4) -> SIMD3<Float> {
+        return safeNormalize(SIMD3<Float>(-m.columns.2.x, -m.columns.2.y, -m.columns.2.z))
+    }
+
+    static func clamp(_ x: Float, _ lo: Float, _ hi: Float) -> Float {
+        if !x.isFinite { return lo }
+        return min(max(x, lo), hi)
+    }
+
+    /// Rotate a direction by small yaw/pitch offsets (radians).
+    static func jitter(_ dir: SIMD3<Float>, yaw: Float, pitch: Float) -> SIMD3<Float> {
+        let qy = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
+        let right = safeNormalize(simd_cross(dir, SIMD3<Float>(0, 1, 0)), fallback: SIMD3<Float>(1, 0, 0))
+        let qp = simd_quatf(angle: pitch, axis: right)
+        return safeNormalize(qp.act(qy.act(dir)), fallback: dir)
+    }
+
+    static func randomSpread(_ dir: SIMD3<Float>, halfAngle: Float) -> SIMD3<Float> {
+        let a = Float.random(in: -halfAngle...halfAngle)
+        let b = Float.random(in: -halfAngle...halfAngle)
+        return jitter(dir, yaw: a, pitch: b)
+    }
+
+    static func horizontalDistance(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float {
+        let dx = a.x - b.x
+        let dz = a.z - b.z
+        return sqrt(dx * dx + dz * dz)
+    }
+
+    /// Orientation that points the +Y axis of an entity along a direction.
+    static func orientationAlongY(_ dir: SIMD3<Float>) -> simd_quatf {
+        let d = safeNormalize(dir, fallback: SIMD3<Float>(0, 1, 0))
+        let up = SIMD3<Float>(0, 1, 0)
+        let dot = simd_dot(up, d)
+        if dot > 0.9999 { return simd_quatf(angle: 0, axis: up) }
+        if dot < -0.9999 { return simd_quatf(angle: .pi, axis: SIMD3<Float>(1, 0, 0)) }
+        return simd_quatf(from: up, to: d)
+    }
+
+    /// Yaw rotation that makes an entity's -Z axis face a horizontal direction.
+    static func yawFacing(_ dir: SIMD3<Float>) -> simd_quatf {
+        let d = safeNormalize(SIMD3<Float>(dir.x, 0, dir.z), fallback: SIMD3<Float>(0, 0, -1))
+        let angle = atan2(-d.x, -d.z)
+        return simd_quatf(angle: angle, axis: SIMD3<Float>(0, 1, 0))
+    }
+}
+
+enum Palette {
+    static let playerTracer = UIColor(red: 0.25, green: 1.0, blue: 0.55, alpha: 1)
+    static let botTracer = UIColor(red: 1.0, green: 0.18, blue: 0.15, alpha: 1)
+    static let spark = UIColor(red: 1.0, green: 0.78, blue: 0.25, alpha: 1)
+    static let gold = UIColor(red: 1.0, green: 0.82, blue: 0.2, alpha: 1)
+    static let visorPatrol = UIColor(red: 0.2, green: 1.0, blue: 0.45, alpha: 1)
+    static let visorAlert = UIColor(red: 1.0, green: 0.7, blue: 0.1, alpha: 1)
+    static let visorFiring = UIColor(red: 1.0, green: 0.15, blue: 0.1, alpha: 1)
+    static let visorHit = UIColor.white
+}

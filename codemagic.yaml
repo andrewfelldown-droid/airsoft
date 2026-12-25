@@ -1,0 +1,43 @@
+workflows:
+  ios-unsigned:
+    name: LiDARAirsoft unsigned IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Generate Xcode project
+        script: xcodegen generate
+      - name: Verify Info.plist privacy keys
+        script: |
+          grep -q NSCameraUsageDescription LiDARAirsoft/Info.plist && grep -q NSMotionUsageDescription LiDARAirsoft/Info.plist
+          test -f LiDARAirsoft.xcodeproj/project.pbxproj
+          grep -q "INFOPLIST_FILE = LiDARAirsoft/Info.plist" LiDARAirsoft.xcodeproj/project.pbxproj
+      - name: Show Xcode version
+        script: xcodebuild -version
+      - name: Build (unsigned, device)
+        script: |
+          xcodebuild -project LiDARAirsoft.xcodeproj \
+            -scheme LiDARAirsoft \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package unsigned IPA
+        script: |
+          APP_PATH="build/Build/Products/Release-iphoneos/LiDARAirsoft.app"
+          test -d "$APP_PATH"
+          /usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSMotionUsageDescription" "$APP_PATH/Info.plist"
+          rm -rf Payload build/LiDARAirsoft-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry build/LiDARAirsoft-unsigned.ipa Payload
+          ls -la build/LiDARAirsoft-unsigned.ipa
+    artifacts:
+      - build/LiDARAirsoft-unsigned.ipa
