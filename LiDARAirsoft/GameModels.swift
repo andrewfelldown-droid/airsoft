@@ -38,10 +38,10 @@ enum PlayMode: String, CaseIterable, Identifiable, Codable {
 
     var blurb: String {
         switch self {
-        case .soldier: return "Small toy soldier uses real cover and peeks when the lane is clear."
-        case .sniper: return "A 6-inch sniper hides, glints, fires once, then relocates."
-        case .mirage: return "Throw a 6-inch fighter and run, jump, and shoot on the scanned floor."
-        case .duckHunt: return "Draw the bow and knock colorful ducks out of the scanned volume."
+        case .soldier: return "Fight the toy soldier, or double-tap left to drop into a tiny 3rd-person Mirage."
+        case .sniper: return "Hunt the 6-inch sniper, or throw a Mirage Grenade and fight small."
+        case .mirage: return "Throw a 6-inch fighter, then flip, wall-run, and stop-to-fire in 3rd-person."
+        case .duckHunt: return "Knock ducks out of the scanned volume, or go tiny with a Mirage Grenade."
         }
     }
 
@@ -55,6 +55,10 @@ enum PlayMode: String, CaseIterable, Identifiable, Codable {
     }
 
     var usesBot: Bool { self == .soldier || self == .sniper || self == .mirage }
+
+    var supportsMirageGrenade: Bool {
+        self == .soldier || self == .sniper || self == .duckHunt || self == .mirage
+    }
 }
 
 enum BotCombatRole: String {
@@ -345,11 +349,20 @@ final class GameSettings: ObservableObject {
     @Published var soundOn: Bool = true
     @Published var hapticsOn: Bool = true
     @Published var playMode: PlayMode = .soldier
+    @Published var mirageCooldown: Float = 8
+    @Published var mirageDuration: Float = 20
 
     static let minBotHeight: Float = 0.15
     static let maxBotHeight: Float = 1.85
     static let defaultToyHeight: Float = 0.18
     static let mirageHeight: Float = 0.16
+    static let minMirageCooldown: Float = 0
+    static let maxMirageCooldown: Float = 30
+    static let minMirageDuration: Float = 5
+    static let maxMirageDuration: Float = 60
+    static let mirageDurationUnlimited: Float = 61
+
+    var mirageDurationIsUnlimited: Bool { mirageDuration >= maxMirageDuration + 0.5 }
 }
 
 // MARK: - Math helpers

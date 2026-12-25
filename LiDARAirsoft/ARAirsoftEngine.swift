@@ -48,6 +48,11 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var relocalizing = false
     @Published private(set) var mapReady = false
     @Published private(set) var mirageActive = false
+    @Published private(set) var mirageThirdPerson = false
+    @Published private(set) var mirageGrenadeInFlight = false
+    @Published private(set) var mirageDurationRemaining: Float = 0
+    @Published private(set) var mirageCooldownRemaining: Float = 0
+    @Published private(set) var mirageReady = true
     @Published var moveStick = SIMD2<Float>(repeating: 0)
     @Published var lookStick = SIMD2<Float>(repeating: 0)
 
@@ -73,7 +78,23 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private let mirageAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
     private let duckAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
     private let markerAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
+    private let mirageCamAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
+    private let mirageCamera = PerspectiveCamera()
+    private let mirageSun = DirectionalLight()
+    private let mirageFill = PointLight()
     private var mirageMarker: ModelEntity?
+    private var mirageGrenade: ModelEntity?
+    private var grenadeStart = SIMD3<Float>(repeating: 0)
+    private var grenadeEnd = SIMD3<Float>(repeating: 0)
+    private var grenadeAge: Float = 0
+    private var grenadeDuration: Float = 0.8
+    private var grenadeArc: Float = 0.45
+    private var mirageCamPosition = SIMD3<Float>(repeating: 0)
+    private var mirageDurationClock: Float = 0
+    private var mirageCooldownClock: Float = 0
+    private var lastPublishedDuration: Int = -1
+    private var lastPublishedCooldown: Int = -1
+    private var mirageSettleTimer: Float = 0
 
     // Player weapon state
     private var triggerDown = false
@@ -115,6 +136,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         arView.scene.addAnchor(duckAnchor)
         duckAnchor.addChild(ducks.root)
         arView.scene.addAnchor(markerAnchor)
+        setupMirageCameraRig()
 
         ballistics = BallisticsSystem(arView: arView)
         ballistics.isBotEntity = { [weak self] e in self?.bot.contains(e) ?? false }
@@ -139,7 +161,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         }
         ballistics.playerHitOrigin = { [weak self] in
             guard let self = self else { return SIMD3<Float>(repeating: 0) }
-            if self.playMode == .mirage && self.mirage.isActive {
+            if self.mirage.isActive {
                 return self.mirage.position + SIMD3<Float>(0, 0.10, 0)
             }
             return self.cameraPosition
@@ -149,19 +171,22 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         bot.muzzleLineOfSight = { [weak self] muzzle, player in
             self?.muzzleHasClearShot(from: muzzle, to: player) ?? false
         }
-        bot.surfaceBelow = { [weak self] p in self?.ballistics.surfaceBelow(p) }
+        bot.surfaceBelow = { [weak self] p in self?.surfaceBelowFallback(p) }
         bot.candidatePoints = { [weak self] in self?.floorCandidates() ?? [] }
         bot.fireBB = { [weak self] origin, dir, weapon in self?.botFired(origin: origin, dir: dir, weapon: weapon) }
         bot.onReloadSound = { [weak self] in self?.sound.play(.reload, volume: 0.5) }
         bot.onRespawn = { [weak self] in self?.respawnBot() }
         bot.setHeight(GameSettings.defaultToyHeight)
 
-        mirage.surfaceBelow = { [weak self] p in self?.ballistics.surfaceBelow(p, up: 0.12, depth: 1.6) }
-        mirage.lineOfSight = { [weak self] a, b in self?.ballistics.hasLineOfSight(from: a, to: b) ?? true }
+        mirage.surfaceBelow = { [weak self] p in self?.surfaceBelowFallback(p, up: 0.12, depth: 1.6) }
+        mirage.lineOfSight = { [weak self] a, b in self?.lineOfSightFallback(from: a, to: b) ?? true }
+        mirage.wallProbe = { [weak self] origin, direction, length in
+            self?.wallHitFallback(origin: origin, direction: direction, length: length)
+        }
 
         ducks.candidatePoints = { [weak self] in self?.floorCandidates() ?? [] }
-        ducks.surfaceBelow = { [weak self] p in self?.ballistics.surfaceBelow(p, up: 0.4, depth: 3.0) }
-        ducks.lineOfSight = { [weak self] a, b in self?.ballistics.hasLineOfSight(from: a, to: b) ?? true }
+        ducks.surfaceBelow = { [weak self] p in self?.surfaceBelowFallback(p, up: 0.4, depth: 3.0) }
+        ducks.lineOfSight = { [weak self] a, b in self?.lineOfSightFallback(from: a, to: b) ?? true }
         ducks.onPop = { [weak self] p, color in
             self?.ballistics.paintBurst(at: p, color: color)
             self?.sound.play(.duckHit)
@@ -223,6 +248,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         bowDrawProgress = 0
         moveStick = .zero
         lookStick = .zero
+        exitMirageThirdPerson()
     }
 
     private func makeConfiguration(worldMap: ARWorldMap?) -> ARWorldTrackingConfiguration {
@@ -282,6 +308,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         bowDrawProgress = 0
         moveStick = .zero
         lookStick = .zero
+        clearMirageRuntime(startCooldown: false)
         sound.tap()
     }
 
@@ -432,12 +459,15 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         case .subtle, .off:
             arView.debugOptions.remove(.showSceneUnderstanding)
         }
-        let showSubtle = meshMode == .subtle
+        let showSubtle = meshMode == .subtle || mirageThirdPerson
         for (_, e) in meshVisuals { e.isEnabled = showSubtle }
         if showSubtle {
             for (id, anchor) in meshAnchorRefs where meshVisuals[id] == nil {
                 rebuildMeshVisual(anchor)
             }
+        }
+        if mirageThirdPerson {
+            arView.debugOptions.insert(.showSceneUnderstanding)
         }
     }
 
@@ -505,7 +535,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             } else if let mesh = a as? ARMeshAnchor {
                 meshAnchorRefs[mesh.identifier] = mesh
                 meshFloorPoints[mesh.identifier] = sampleMeshFloor(mesh)
-                if meshMode == .subtle { rebuildMeshVisual(mesh) }
+                if meshMode == .subtle || mirageThirdPerson { rebuildMeshVisual(mesh) }
             }
         }
         floorCount = planePoints.count
@@ -609,19 +639,20 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private func rebuildMeshVisual(_ mesh: ARMeshAnchor) {
         guard let resource = MeshGeometry.makeMesh(from: mesh.geometry) else { return }
         var material = UnlitMaterial(color: UIColor(red: 0.2, green: 0.95, blue: 0.85, alpha: 1))
-        material.blending = .transparent(opacity: .init(floatLiteral: 0.16))
+        let opacity: Float = mirageThirdPerson ? 0.42 : 0.16
+        material.blending = .transparent(opacity: .init(floatLiteral: opacity))
         let model: ModelEntity
         if let existing = meshVisuals[mesh.identifier] {
             model = existing
             model.model = ModelComponent(mesh: resource, materials: [material])
         } else {
             model = ModelEntity(mesh: resource, materials: [material])
-            model.name = "fx"
+            model.name = "mirage-room"
             meshVisualRoot.addChild(model)
             meshVisuals[mesh.identifier] = model
         }
         model.transform = Transform(matrix: mesh.transform)
-        model.isEnabled = meshMode == .subtle
+        model.isEnabled = meshMode == .subtle || mirageThirdPerson
     }
 
     private func floorCandidates() -> [SIMD3<Float>] {
@@ -635,7 +666,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     func triggerPressed() {
         if hudPaused || phase != .playing { return }
-        if playMode == .mirage { return }
+        if mirage.isActive || mirageGrenadeInFlight { return }
         triggerDown = true
         bowDrawing = true
         bowDrawProgress = 0
@@ -648,14 +679,22 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             triggerDown = false
             return
         }
-        if playMode == .mirage {
+        if mirage.isActive || mirageGrenadeInFlight {
             triggerDown = false
+            bowDrawing = false
+            bowDrawProgress = 0
             return
         }
         triggerDown = false
         if bowDrawing {
             fireBow(fromMirage: false)
         }
+        bowDrawing = false
+        bowDrawProgress = 0
+    }
+
+    func cancelBowDraw() {
+        triggerDown = false
         bowDrawing = false
         bowDrawProgress = 0
     }
@@ -669,58 +708,50 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func throwMirage() {
-        guard phase == .playing, playMode == .mirage else { return }
-        let origin = cameraPosition
-        let forward = GameMath.cameraForward(cameraTransform)
-        var spot: SIMD3<Float>? = nil
-        if let hit = ballistics.nearestWorldHit(origin: origin + forward * 0.05, direction: SIMD3<Float>(forward.x, min(forward.y, Float(-0.15)), forward.z), length: ScanRange.hallway) {
-            spot = hit.position
-        } else if let hit = ballistics.castRay(origin: origin + forward * 0.05, direction: forward, length: ScanRange.hallway, ignoreBot: true) {
-            spot = hit.position
-        } else {
-            let center = CGPoint(x: arView.bounds.midX, y: arView.bounds.midY)
-            if center != .zero {
-                let results = arView.raycast(from: center, allowing: .estimatedPlane, alignment: .horizontal)
-                if let r = results.first { spot = GameMath.position(of: r.worldTransform) }
-            }
+        throwMirageGrenade()
+    }
+
+    func throwMirageGrenade() {
+        guard phase == .playing, selectedMode.supportsMirageGrenade else { return }
+        guard !hudPaused, !mirage.isActive, !mirageGrenadeInFlight else { return }
+        if mirageCooldownClock > 0.05 {
+            showCallout("MIRAGE COOLDOWN")
+            return
         }
-        guard var p = spot, GameMath.isFinite(p) else {
+        guard let landing = resolveGrenadeLanding() else {
             showCallout("AIM AT THE FLOOR")
             return
         }
-        if let below = ballistics.surfaceBelow(p + SIMD3<Float>(0, 0.08, 0), up: 0.2, depth: 3.0) {
-            p = below
-        }
-        placeMirageMarker(at: p)
-        mirage.setHeight(GameSettings.mirageHeight)
-        mirage.spawn(at: p + SIMD3<Float>(0, 0.004, 0), facing: origin + forward * 2)
-        mirageActive = true
-        showCallout("MIRAGE READY")
+        cancelBowDraw()
+        let origin = cameraPosition
+        let forward = GameMath.cameraForward(cameraTransform)
+        grenadeStart = origin + forward * 0.18 - SIMD3<Float>(0, 0.06, 0)
+        grenadeEnd = landing
+        let dist = simd_distance(grenadeStart, grenadeEnd)
+        grenadeDuration = GameMath.clamp(dist / 4.8, 0.48, 1.15)
+        grenadeArc = max(0.32, dist * 0.20)
+        grenadeAge = 0
+        spawnGrenadeVisual(at: grenadeStart)
+        mirageGrenadeInFlight = true
+        showCallout("MIRAGE GRENADE")
         sound.play(.mirageToss)
         sound.tap()
-        if !botPlaced {
-            autoPlaceBotIfNeeded(preferNear: p)
-        }
     }
 
     func recallMirage() {
-        mirage.recall()
-        mirageActive = false
-        mirageMarker?.removeFromParent()
-        mirageMarker = nil
-        showCallout("MIRAGE RECALLED")
-        sound.tap()
+        recallMirage(reason: "MIRAGE RECALLED", startCooldown: true)
     }
 
     func mirageJump() {
-        guard playMode == .mirage, mirage.isActive else { return }
+        guard mirage.isActive else { return }
         mirage.queueJump()
         sound.tap()
     }
 
     func mirageShoot() {
-        guard playMode == .mirage, mirage.isActive else { return }
-        fireBow(fromMirage: true, forcedDraw: 0.85)
+        guard mirage.isActive, mirage.canStopFire else { return }
+        applyMirageAimAssist()
+        fireBow(fromMirage: true, forcedDraw: 0.92)
     }
 
     private func placeMirageMarker(at p: SIMD3<Float>) {
@@ -741,7 +772,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             return
         }
         let draw = GameMath.clamp(forcedDraw ?? bowDrawProgress, 0.05, 1)
-        fireCooldown = playerWeapon.fireInterval
+        fireCooldown = fromMirage ? 0.20 : playerWeapon.fireInterval
         ammo -= 1
         let shot = fromMirage ? mirageAimShot() : aimShot()
         ballistics.fireArrow(from: shot.muzzle, direction: shot.dir, draw: draw)
@@ -814,7 +845,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             bot.combatRole = .target
             bot.setWeapon(settings.botWeapon)
             statusText = "Throw Mirage onto the floor"
-            throwMirage()
+            throwMirageGrenade()
         case .duckHunt:
             bot.remove()
             botPlaced = false
@@ -828,10 +859,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         ballistics.clearAll()
         bot.remove()
         botPlaced = false
-        mirage.recall()
-        mirageActive = false
-        mirageMarker?.removeFromParent()
-        mirageMarker = nil
+        clearMirageRuntime(startCooldown: false)
         ducks.stop()
         roundOver = false
         bowDrawing = false
@@ -859,7 +887,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         if let below = ballistics.surfaceBelow(p + SIMD3<Float>(0, 0.02, 0), up: 0.05, depth: 2.5), p.y - below.y > 0.4 {
             p = below
         }
-        let face = (playMode == .mirage && mirage.isActive) ? mirage.position : origin
+        let face = mirage.isActive ? mirage.position : origin
         bot.place(at: p + SIMD3<Float>(0, 0.005, 0), facing: face)
         botPlaced = true
         botHits = 0
@@ -887,7 +915,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             }
         }
         if let b = best {
-            let face = (playMode == .mirage && mirage.isActive) ? mirage.position : cameraPosition
+            let face = mirage.isActive ? mirage.position : cameraPosition
             bot.place(at: b + SIMD3<Float>(0, 0.005, 0), facing: face)
             botPlaced = true
             statusText = selectedMode == .sniper ? "Sniper hiding" : "Bot deployed"
@@ -895,7 +923,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func respawnBot() {
-        let cam = (playMode == .mirage && mirage.isActive) ? mirage.position : cameraPosition
+        let cam = mirage.isActive ? mirage.position : cameraPosition
         let pts = floorCandidates()
         var options: [SIMD3<Float>] = []
         for p in pts {
@@ -921,10 +949,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         ballistics.clearAll()
         bot.remove()
         botPlaced = false
-        mirage.recall()
-        mirageActive = false
-        mirageMarker?.removeFromParent()
-        mirageMarker = nil
+        clearMirageRuntime(startCooldown: false)
         ducks.stop()
         bowDrawing = false
         bowDrawProgress = 0
@@ -967,6 +992,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             showCallout("BOT DOWN")
             sound.play(.eliminated)
             sound.roundEnd(won: true)
+            if mirage.isActive || mirageGrenadeInFlight {
+                recallMirage(reason: "MATCH OVER", startCooldown: true)
+            }
         }
     }
 
@@ -1005,6 +1033,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             statusText = "You were hit"
             showCallout("YOU'RE HIT — RESPAWNING")
             sound.roundEnd(won: false)
+            if mirage.isActive || mirageGrenadeInFlight {
+                recallMirage(reason: "MIRAGE DOWN", startCooldown: true)
+            }
         }
     }
 
@@ -1059,7 +1090,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
                 reloadProgress = 0
             }
         }
-        if bowDrawing && playerWeapon.isBow && phase == .playing && playMode != .mirage {
+        if bowDrawing && playerWeapon.isBow && phase == .playing && !mirage.isActive && !mirageGrenadeInFlight {
             bowDrawProgress = min(1, bowDrawProgress + dt / 0.75)
             if bowDrawProgress >= 0.5 && !bowHalfTick {
                 bowHalfTick = true
@@ -1076,7 +1107,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
                 autoPlaceTimer += dt
                 if autoPlaceTimer > 0.5 {
                     autoPlaceTimer = 0
-                    autoPlaceBotIfNeeded(preferNear: (playMode == .mirage && mirage.isActive) ? mirage.position : nil)
+                    autoPlaceBotIfNeeded(preferNear: mirage.isActive ? mirage.position : nil)
                 }
             }
 
@@ -1091,8 +1122,13 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
                 }
             }
 
+            if !hudPaused {
+                updateGrenadeFlight(dt: dt)
+                updateMirageTimers(dt: dt)
+            }
+
             let threat: SIMD3<Float>
-            if playMode == .mirage && mirage.isActive {
+            if mirage.isActive {
                 threat = mirage.position + SIMD3<Float>(0, 0.10, 0)
             } else {
                 threat = cameraPosition
@@ -1102,20 +1138,27 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
                 bot.update(dt: dt, playerPosition: threat)
             }
 
-            if !hudPaused && playMode == .mirage && mirage.isActive {
+            if !hudPaused && mirage.isActive {
                 mirage.update(dt: dt, move: moveStick, look: lookStick)
+                updateMirageCamera(dt: dt)
+                updateMirageStopFire(dt: dt)
+            } else {
+                mirageSettleTimer = 0
             }
 
             if !hudPaused && playMode == .duckHunt {
-                ducks.update(dt: dt, playerPosition: cameraPosition)
+                let duckFocus = mirage.isActive ? mirage.position : cameraPosition
+                ducks.update(dt: dt, playerPosition: duckFocus)
                 if wave != ducks.wave { wave = ducks.wave }
                 if kills != ducks.score { kills = ducks.score }
                 if duckStreak != ducks.streak { duckStreak = ducks.streak }
                 playerScore = ducks.score
             }
+        } else {
+            updateMirageTimers(dt: dt)
         }
 
-        let radius: Float = (playMode == .mirage && mirage.isActive) ? 0.08 : 0.26
+        let radius: Float = mirage.isActive ? 0.08 : 0.26
         ballistics.update(dt: dt, cameraPosition: cameraPosition, playerHitRadius: radius)
 
         timeSincePlayerHit += dt
@@ -1147,18 +1190,369 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         _ = triggerDown
     }
 
+    // MARK: - Mirage grenade, camera, timers
+
+    private func setupMirageCameraRig() {
+        mirageCamera.camera.fieldOfViewInDegrees = 78
+        mirageSun.light.intensity = 4200
+        mirageSun.light.color = .white
+        mirageSun.shadow = .init()
+        mirageSun.shadow?.maximumDistance = 8
+        mirageSun.shadow?.depthBias = 1.5
+        mirageFill.light.intensity = 1800
+        mirageFill.light.attenuationRadius = 4
+        mirageFill.light.color = UIColor(red: 0.75, green: 0.9, blue: 1.0, alpha: 1)
+        mirageCamAnchor.addChild(mirageCamera)
+        mirageCamAnchor.addChild(mirageSun)
+        mirageCamAnchor.addChild(mirageFill)
+        mirageCamAnchor.isEnabled = false
+        arView.scene.addAnchor(mirageCamAnchor)
+        mirageSun.look(at: SIMD3<Float>(0, 0, 0), from: SIMD3<Float>(0.6, 1.8, 0.4), relativeTo: nil)
+    }
+
+    private func resolveGrenadeLanding() -> SIMD3<Float>? {
+        let origin = cameraPosition
+        let forward = GameMath.cameraForward(cameraTransform)
+        var dir = SIMD3<Float>(forward.x, min(forward.y, Float(-0.18)), forward.z)
+        dir = GameMath.safeNormalize(dir, fallback: SIMD3<Float>(0, -0.4, -1))
+        var spot: SIMD3<Float>? = nil
+        if let hit = nearestWorldHitFallback(origin: origin + forward * 0.05, direction: dir, length: ScanRange.hallway) {
+            spot = hit
+        } else if let hit = nearestWorldHitFallback(origin: origin + forward * 0.05, direction: forward, length: ScanRange.hallway) {
+            spot = hit
+        } else {
+            let center = CGPoint(x: arView.bounds.midX, y: arView.bounds.midY)
+            if center != .zero {
+                let results = arView.raycast(from: center, allowing: .estimatedPlane, alignment: .horizontal)
+                if let r = results.first { spot = GameMath.position(of: r.worldTransform) }
+            }
+        }
+        if spot == nil {
+            let guess = origin + SIMD3<Float>(forward.x, 0, forward.z) * 2.4
+            spot = surfaceBelowFallback(guess + SIMD3<Float>(0, 0.4, 0), up: 0.6, depth: 4.0)
+        }
+        guard var p = spot, GameMath.isFinite(p) else { return nil }
+        if let below = surfaceBelowFallback(p + SIMD3<Float>(0, 0.08, 0), up: 0.25, depth: 3.2) {
+            p = below
+        }
+        return p
+    }
+
+    private func spawnGrenadeVisual(at p: SIMD3<Float>) {
+        mirageGrenade?.removeFromParent()
+        let root = ModelEntity(mesh: .generateSphere(radius: 0.028), materials: [UnlitMaterial(color: Palette.mirageGlow)])
+        root.name = "mirage-grenade"
+        var glowMat = UnlitMaterial(color: Palette.mirageGlow)
+        glowMat.blending = .transparent(opacity: .init(floatLiteral: 0.28))
+        let glow = ModelEntity(mesh: .generateSphere(radius: 0.055), materials: [glowMat])
+        glow.name = "mirage-grenade"
+        root.addChild(glow)
+        root.position = p
+        markerAnchor.addChild(root)
+        mirageGrenade = root
+    }
+
+    private func updateGrenadeFlight(dt: Float) {
+        guard mirageGrenadeInFlight else { return }
+        grenadeAge += dt
+        let u = GameMath.clamp(grenadeAge / max(0.05, grenadeDuration), 0, 1)
+        var p = grenadeStart + (grenadeEnd - grenadeStart) * u
+        p.y += 4 * grenadeArc * u * (1 - u)
+        mirageGrenade?.position = p
+        if u < 1 {
+            if let hit = nearestWorldHitFallback(origin: p + SIMD3<Float>(0, 0.04, 0), direction: SIMD3<Float>(0, -1, 0), length: 0.08),
+               grenadeAge > 0.18 {
+                landMirageGrenade(at: hit)
+            }
+            return
+        }
+        landMirageGrenade(at: grenadeEnd)
+    }
+
+    private func landMirageGrenade(at raw: SIMD3<Float>) {
+        var p = raw
+        if let below = surfaceBelowFallback(p + SIMD3<Float>(0, 0.08, 0), up: 0.2, depth: 3.0) {
+            p = below
+        }
+        mirageGrenadeInFlight = false
+        mirageGrenade?.removeFromParent()
+        mirageGrenade = nil
+        placeMirageMarker(at: p)
+        mirage.setHeight(GameSettings.mirageHeight)
+        let face = cameraPosition
+        mirage.spawn(at: p + SIMD3<Float>(0, 0.004, 0), facing: face)
+        mirageActive = true
+        enterMirageThirdPerson()
+        startMirageDuration()
+        showCallout("MIRAGE READY")
+        sound.play(.mirageLand)
+        sound.tap()
+        if selectedMode.usesBot && !botPlaced {
+            autoPlaceBotIfNeeded(preferNear: p)
+        }
+    }
+
+    private func recallMirage(reason: String, startCooldown: Bool) {
+        let wasLive = mirage.isActive || mirageGrenadeInFlight || mirageThirdPerson
+        mirage.recall()
+        mirageActive = false
+        mirageGrenadeInFlight = false
+        mirageGrenade?.removeFromParent()
+        mirageGrenade = nil
+        mirageMarker?.removeFromParent()
+        mirageMarker = nil
+        mirageDurationClock = 0
+        mirageDurationRemaining = 0
+        lastPublishedDuration = -1
+        exitMirageThirdPerson()
+        moveStick = .zero
+        lookStick = .zero
+        mirageSettleTimer = 0
+        if startCooldown && wasLive {
+            startMirageCooldown()
+        }
+        if wasLive {
+            showCallout(reason)
+            sound.play(.mirageRecall)
+            sound.tap()
+        }
+    }
+
+    private func clearMirageRuntime(startCooldown: Bool) {
+        recallMirage(reason: "MIRAGE RECALLED", startCooldown: startCooldown)
+        if !startCooldown {
+            mirageCooldownClock = 0
+            mirageCooldownRemaining = 0
+            mirageReady = true
+            lastPublishedCooldown = -1
+        }
+    }
+
+    private func startMirageDuration() {
+        if settings.mirageDurationIsUnlimited {
+            mirageDurationClock = 0
+            mirageDurationRemaining = 0
+        } else {
+            mirageDurationClock = GameMath.clamp(settings.mirageDuration, GameSettings.minMirageDuration, GameSettings.maxMirageDuration)
+            mirageDurationRemaining = mirageDurationClock
+        }
+        lastPublishedDuration = -1
+    }
+
+    private func startMirageCooldown() {
+        mirageCooldownClock = GameMath.clamp(settings.mirageCooldown, GameSettings.minMirageCooldown, GameSettings.maxMirageCooldown)
+        mirageCooldownRemaining = mirageCooldownClock
+        mirageReady = mirageCooldownClock <= 0.05
+        lastPublishedCooldown = -1
+    }
+
+    private func updateMirageTimers(dt: Float) {
+        if mirage.isActive && !settings.mirageDurationIsUnlimited {
+            mirageDurationClock = max(0, mirageDurationClock - dt)
+            let shown = Int(ceil(Double(mirageDurationClock)))
+            if shown != lastPublishedDuration {
+                lastPublishedDuration = shown
+                mirageDurationRemaining = mirageDurationClock
+            }
+            if mirageDurationClock <= 0 {
+                recallMirage(reason: "MIRAGE EXPIRED", startCooldown: true)
+            }
+        } else if mirage.isActive && settings.mirageDurationIsUnlimited {
+            if mirageDurationRemaining != 0 { mirageDurationRemaining = 0 }
+        }
+
+        if mirageCooldownClock > 0 {
+            mirageCooldownClock = max(0, mirageCooldownClock - dt)
+            let shown = Int(ceil(Double(mirageCooldownClock)))
+            if shown != lastPublishedCooldown {
+                lastPublishedCooldown = shown
+                mirageCooldownRemaining = mirageCooldownClock
+            }
+            if mirageCooldownClock <= 0 {
+                mirageReady = true
+                mirageCooldownRemaining = 0
+            } else {
+                mirageReady = false
+            }
+        } else if !mirageReady {
+            mirageReady = true
+        }
+    }
+
+    private func enterMirageThirdPerson() {
+        mirageThirdPerson = true
+        mirageCamAnchor.isEnabled = true
+        arView.cameraMode = .nonAR
+        arView.environment.background = .color(UIColor(red: 0.035, green: 0.045, blue: 0.06, alpha: 1))
+        applyMeshMode()
+        for (id, anchor) in meshAnchorRefs {
+            rebuildMeshVisual(anchor)
+            _ = id
+        }
+        mirageCamPosition = suggestedMirageCameraPosition()
+        updateMirageCamera(dt: 1)
+    }
+
+    private func exitMirageThirdPerson() {
+        guard mirageThirdPerson || arView.cameraMode == .nonAR else {
+            mirageCamAnchor.isEnabled = false
+            return
+        }
+        mirageThirdPerson = false
+        mirageCamAnchor.isEnabled = false
+        arView.cameraMode = .ar
+        arView.environment.background = .cameraFeed()
+        applyMeshMode()
+    }
+
+    private func suggestedMirageCameraPosition() -> SIMD3<Float> {
+        let back = -mirage.cameraForwardFlat
+        let right = mirage.cameraRightFlat
+        let height = mirage.height
+        var cam = mirage.position + SIMD3<Float>(0, height * 1.05, 0) + back * (height * 1.85) + right * (height * 0.32)
+        let from = mirage.lookTarget
+        let delta = cam - from
+        let dist = simd_length(delta)
+        if dist > 0.02 {
+            let dir = delta / dist
+            if let hit = nearestWorldHitFallback(origin: from, direction: dir, length: dist) {
+                cam = from + dir * max(0.05, hit.distance * 0.82)
+            }
+        }
+        return cam
+    }
+
+    private func updateMirageCamera(dt: Float) {
+        guard mirageThirdPerson, mirage.isActive else { return }
+        let desired = suggestedMirageCameraPosition()
+        let t = min(1, max(0.08, dt * 10))
+        mirageCamPosition += (desired - mirageCamPosition) * t
+        let look = mirage.lookTarget + mirage.aimDirection * 0.22 + SIMD3<Float>(0, 0.03, 0)
+        mirageCamera.look(at: look, from: mirageCamPosition, relativeTo: nil)
+        if abs(mirage.cameraRoll) > 0.002 {
+            let roll = simd_quatf(angle: mirage.cameraRoll, axis: SIMD3<Float>(0, 0, 1))
+            mirageCamera.orientation = simd_mul(mirageCamera.orientation, roll)
+        }
+        mirageFill.position = mirageCamPosition + SIMD3<Float>(0, 0.04, 0)
+        mirageSun.look(at: mirage.position, from: mirage.position + SIMD3<Float>(0.35, 1.4, 0.25), relativeTo: nil)
+    }
+
+    private func applyMirageAimAssist() {
+        let origin = mirage.shoulderWorld
+        let dir = mirage.aimDirection
+        var target: SIMD3<Float>? = nil
+        if playMode == .duckHunt {
+            target = ducks.nearestAimPoint(from: origin, direction: dir, maxAngle: 0.55)
+        } else if botPlaced && !bot.isEliminated {
+            let torso = bot.torsoWorldCenter
+            let delta = torso - origin
+            let dist = simd_length(delta)
+            if dist > 0.05 {
+                let ang = acos(GameMath.clamp(simd_dot(dir, delta / dist), -1, 1))
+                if ang < 0.55 { target = torso }
+            }
+        }
+        if let target {
+            mirage.applyAimAssist(toward: target, blend: 0.55)
+        }
+    }
+
+    private func updateMirageStopFire(dt: Float) {
+        let stickMoving = simd_length(moveStick) > 0.10
+        if stickMoving || !mirage.canStopFire {
+            mirageSettleTimer = 0
+            return
+        }
+        mirageSettleTimer += dt
+        if mirageSettleTimer >= 0.15 {
+            mirageShoot()
+        }
+    }
+
+    private func wallHitFallback(origin: SIMD3<Float>, direction: SIMD3<Float>, length: Float) -> (point: SIMD3<Float>, normal: SIMD3<Float>)? {
+        if let hit = ballistics.nearestWorldHit(origin: origin, direction: direction, length: length) {
+            return (hit.position, hit.normal)
+        }
+        let dir = GameMath.safeNormalize(direction)
+        let query = ARRaycastQuery(origin: origin, direction: dir, allowing: .estimatedPlane, alignment: .any)
+        if let result = arView.session.raycast(query).first {
+            let p = GameMath.position(of: result.worldTransform)
+            let dist = simd_distance(origin, p)
+            guard dist <= length + 0.04 else { return nil }
+            var n = SIMD3<Float>(result.worldTransform.columns.1.x, result.worldTransform.columns.1.y, result.worldTransform.columns.1.z)
+            n = GameMath.safeNormalize(n, fallback: -dir)
+            return (p, n)
+        }
+        return nil
+    }
+
+    private func nearestWorldHitFallback(origin: SIMD3<Float>, direction: SIMD3<Float>, length: Float) -> SIMD3<Float>? {
+        if let hit = ballistics.nearestWorldHit(origin: origin, direction: direction, length: length) {
+            return hit.position
+        }
+        let dir = GameMath.safeNormalize(direction)
+        let query = ARRaycastQuery(origin: origin, direction: dir, allowing: .estimatedPlane, alignment: .any)
+        if let result = arView.session.raycast(query).first {
+            let p = GameMath.position(of: result.worldTransform)
+            let dist = simd_distance(origin, p)
+            if dist <= length + 0.05 { return p }
+        }
+        return nil
+    }
+
+    private func surfaceBelowFallback(_ p: SIMD3<Float>, up: Float = 0.6, depth: Float = 3.0) -> SIMD3<Float>? {
+        if let hit = ballistics.surfaceBelow(p, up: up, depth: depth) {
+            return hit
+        }
+        let origin = p + SIMD3<Float>(0, up, 0)
+        if let hit = nearestWorldHitFallback(origin: origin, direction: SIMD3<Float>(0, -1, 0), length: up + depth) {
+            return hit
+        }
+        let pts = floorCandidates()
+        var best: SIMD3<Float>? = nil
+        var bestD = Float.greatestFiniteMagnitude
+        for c in pts {
+            let d = GameMath.horizontalDistance(c, p)
+            if d < bestD && d < 0.85 {
+                bestD = d
+                best = c
+            }
+        }
+        return best
+    }
+
+    private func lineOfSightFallback(from a: SIMD3<Float>, to b: SIMD3<Float>) -> Bool {
+        if ballistics.hasLineOfSight(from: a, to: b) {
+            let delta = b - a
+            let dist = simd_length(delta)
+            if dist < 0.05 { return true }
+            if nearestWorldHitFallback(origin: a, direction: delta / max(dist, 1e-4), length: dist) == nil {
+                return true
+            }
+        }
+        let delta = b - a
+        let dist = simd_length(delta)
+        guard dist.isFinite else { return false }
+        if dist < 0.05 { return true }
+        let dir = delta / dist
+        if let hit = nearestWorldHitFallback(origin: a + dir * 0.03, direction: dir, length: max(0.01, dist - 0.06)) {
+            return simd_distance(a, hit) >= dist - 0.08
+        }
+        return true
+    }
+
     private func syncStatus() {
         guard phase == .playing, !roundOver else { return }
         let s: String
         switch playMode {
         case .duckHunt:
-            s = "Wave \(wave) · streak \(duckStreak)"
+            s = mirageActive ? "Mirage active" : "Wave \(wave) · streak \(duckStreak)"
         case .mirage:
-            s = mirageActive ? "Mirage active" : "Throw Mirage onto the floor"
+            s = mirageActive ? "Mirage active" : (mirageReady ? "Double-tap left to throw Mirage" : "Mirage cooling down")
         case .sniper:
-            s = botPlaced ? bot.state.rawValue : "Sniper finding cover"
+            s = mirageActive ? "Mirage active" : (botPlaced ? bot.state.rawValue : "Sniper finding cover")
         case .soldier:
-            s = botPlaced ? bot.state.rawValue : "Soldier finding cover"
+            s = mirageActive ? "Mirage active" : (botPlaced ? bot.state.rawValue : "Soldier finding cover")
         }
         if statusText != s { statusText = s }
     }

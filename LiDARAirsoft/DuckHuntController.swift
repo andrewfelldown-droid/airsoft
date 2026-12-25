@@ -120,6 +120,27 @@ final class DuckHuntController {
         onMissed?()
     }
 
+    func nearestAimPoint(from origin: SIMD3<Float>, direction: SIMD3<Float>, maxAngle: Float) -> SIMD3<Float>? {
+        let dir = GameMath.safeNormalize(direction)
+        var best: SIMD3<Float>? = nil
+        var bestScore = Float.greatestFiniteMagnitude
+        for d in ducks where d.alive {
+            let p = d.entity.position(relativeTo: nil)
+            let delta = p - origin
+            let dist = simd_length(delta)
+            guard dist.isFinite, dist > 0.04 else { continue }
+            let nd = delta / dist
+            let ang = acos(GameMath.clamp(simd_dot(dir, nd), -1, 1))
+            if ang > maxAngle { continue }
+            let score = ang * 2.4 + dist * 0.04
+            if score < bestScore {
+                bestScore = score
+                best = p
+            }
+        }
+        return best
+    }
+
     func update(dt rawDt: Float, playerPosition: SIMD3<Float>) {
         guard running else { return }
         let dt = GameMath.clamp(rawDt, 0, 0.05)

@@ -23,13 +23,40 @@ final class MirageCharacterController {
     private(set) var isActive = false
     private(set) var yaw: Float = 0
     private(set) var pitch: Float = 0
+    private(set) var cameraYaw: Float = 0
+    private(set) var cameraPitch: Float = 0.18
+    private(set) var cameraRoll: Float = 0
+    private(set) var isWallRunning = false
+    var isGrounded: Bool { grounded }
+    var isFlipping: Bool { flipKind != .none }
+    var canStopFire: Bool { grounded && !isWallRunning && flipKind == .none }
     private var verticalVelocity: Float = 0
+    private var horizontalVelocity = SIMD3<Float>(repeating: 0)
     private var grounded = true
     private var walkPhase: Float = 0
     private var jumpQueued = false
+    private var airJumpsLeft = 1
+    private var lastMove = SIMD2<Float>(repeating: 0)
+    private var wallNormal = SIMD3<Float>(0, 0, 1)
+    private var wallTangent = SIMD3<Float>(1, 0, 0)
+    private var wallRunTime: Float = 0
+    private var wallSide: Float = 1
+    private var flipKind: FlipKind = .none
+    private var flipTime: Float = 0
+    private let flipDuration: Float = 0.38
+    private var landingRecover: Float = 0
 
     var surfaceBelow: ((SIMD3<Float>) -> SIMD3<Float>?)?
     var lineOfSight: ((SIMD3<Float>, SIMD3<Float>) -> Bool)?
+    var wallProbe: ((SIMD3<Float>, SIMD3<Float>, Float) -> (point: SIMD3<Float>, normal: SIMD3<Float>)?)?
+
+    private enum FlipKind {
+        case none
+        case front
+        case back
+        case sideLeft
+        case sideRight
+    }
 
     var position: SIMD3<Float> { root.position(relativeTo: nil) }
 
@@ -38,11 +65,23 @@ final class MirageCharacterController {
     }
 
     var aimDirection: SIMD3<Float> {
-        return GameMath.yawPitchDirection(yaw: yaw, pitch: pitch)
+        return GameMath.yawPitchDirection(yaw: cameraYaw, pitch: cameraPitch)
+    }
+
+    var cameraForwardFlat: SIMD3<Float> {
+        return GameMath.safeNormalize(SIMD3<Float>(-sin(cameraYaw), 0, -cos(cameraYaw)), fallback: SIMD3<Float>(0, 0, -1))
+    }
+
+    var cameraRightFlat: SIMD3<Float> {
+        return GameMath.safeNormalize(SIMD3<Float>(cos(cameraYaw), 0, -sin(cameraYaw)), fallback: SIMD3<Float>(1, 0, 0))
     }
 
     var headWorldCenter: SIMD3<Float> {
         return headPivot.convert(position: SIMD3<Float>(0, 0.14, 0), to: nil)
+    }
+
+    var lookTarget: SIMD3<Float> {
+        return position + SIMD3<Float>(0, height * 0.78, 0)
     }
 
     init() {
@@ -63,9 +102,21 @@ final class MirageCharacterController {
         root.setPosition(p, relativeTo: nil)
         let dir = SIMD3<Float>(target.x - p.x, 0, target.z - p.z)
         yaw = atan2(-dir.x, -dir.z)
+        cameraYaw = yaw
         pitch = 0
+        cameraPitch = 0.16
+        cameraRoll = 0
         verticalVelocity = 0
+        horizontalVelocity = .zero
         grounded = true
+        jumpQueued = false
+        airJumpsLeft = 1
+        isWallRunning = false
+        wallRunTime = 0
+        flipKind = .none
+        flipTime = 0
+        landingRecover = 0
+        body.orientation = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
         root.setOrientation(simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0)), relativeTo: nil)
         root.isEnabled = true
         isActive = true
@@ -76,12 +127,32 @@ final class MirageCharacterController {
         isActive = false
         root.isEnabled = false
         verticalVelocity = 0
+        horizontalVelocity = .zero
         grounded = true
         jumpQueued = false
+        airJumpsLeft = 1
+        isWallRunning = false
+        cameraRoll = 0
+        flipKind = .none
+        flipTime = 0
+        body.orientation = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
     }
 
     func queueJump() {
         jumpQueued = true
+    }
+
+    func applyAimAssist(toward worldPoint: SIMD3<Float>, blend: Float) {
+        let delta = worldPoint - shoulderWorld
+        let flat = simd_length(SIMD3<Float>(delta.x, 0, delta.z))
+        guard flat > 0.02, GameMath.isFinite(delta) else { return }
+        let desiredYaw = atan2(-delta.x, -delta.z)
+        let desiredPitch = GameMath.clamp(atan2(delta.y, flat), -0.55, 0.72)
+        let t = GameMath.clamp(blend, 0, 1)
+        cameraYaw = lerpAngle(cameraYaw, desiredYaw, t)
+        cameraPitch = cameraPitch + (desiredPitch - cameraPitch) * t
+        yaw = cameraYaw
+        pitch = cameraPitch
     }
 
     func update(dt rawDt: Float, move: SIMD2<Float>, look: SIMD2<Float>) {
@@ -89,55 +160,214 @@ final class MirageCharacterController {
         let dt = GameMath.clamp(rawDt, 0, 0.05)
         if dt <= 0 { return }
 
-        yaw += look.x * 2.4 * dt
-        pitch = GameMath.clamp(pitch + look.y * 1.6 * dt, -0.85, 0.85)
+        lastMove = move
+        cameraYaw += look.x * 2.6 * dt
+        cameraPitch = GameMath.clamp(cameraPitch + look.y * 1.7 * dt, -0.42, 0.78)
+        yaw = cameraYaw
+        pitch = cameraPitch
         root.setOrientation(simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0)), relativeTo: nil)
 
-        let forward = SIMD3<Float>(-sin(yaw), 0, -cos(yaw))
-        let right = SIMD3<Float>(cos(yaw), 0, -sin(yaw))
-        let wish = forward * move.y + right * move.x
+        let wish = cameraForwardFlat * move.y + cameraRightFlat * move.x
         let wishLen = simd_length(wish)
         var moving = false
         var next = position
-        if wishLen > 0.08 {
-            let dir = wish / wishLen
-            let speed: Float = 0.55 + 0.35 * min(1, wishLen)
-            let step = dir * speed * dt
-            let candidate = SIMD3<Float>(next.x + step.x, next.y, next.z + step.z)
-            if isWalkable(from: next, to: candidate) {
-                next = candidate
-                moving = true
-                walkPhase += dt * 10
+
+        if isWallRunning {
+            moving = updateWallRun(dt: dt, wish: wish, wishLen: wishLen, next: &next)
+        } else {
+            if wishLen > 0.08 {
+                let dir = wish / wishLen
+                let speed: Float = grounded ? (0.62 + 0.42 * min(1, wishLen)) : (0.70 + 0.38 * min(1, wishLen))
+                let step = dir * speed * dt
+                let candidate = SIMD3<Float>(next.x + step.x, next.y, next.z + step.z)
+                if grounded {
+                    if isWalkable(from: next, to: candidate) {
+                        next = candidate
+                        moving = true
+                        walkPhase += dt * 11
+                    }
+                } else {
+                    next = candidate
+                    moving = true
+                    walkPhase += dt * 11
+                }
+            }
+
+            if !grounded {
+                tryStartWallRun(from: next, wish: wish, wishLen: wishLen)
             }
         }
 
-        if jumpQueued && grounded {
-            verticalVelocity = 1.35
-            grounded = false
-            jumpQueued = false
-        } else {
-            jumpQueued = false
-        }
+        handleJumpInput(wish: wish, wishLen: wishLen)
 
-        if !grounded {
-            verticalVelocity -= 4.6 * dt
+        if isWallRunning {
+            verticalVelocity -= 1.7 * dt
             next.y += verticalVelocity * dt
+            cameraRoll += ((-wallSide) * 0.20 - cameraRoll) * min(1, dt * 8)
+        } else {
+            cameraRoll += (0 - cameraRoll) * min(1, dt * 7)
+            if !grounded {
+                verticalVelocity -= 8.4 * dt
+                next.y += verticalVelocity * dt
+                next.x += horizontalVelocity.x * dt
+                next.z += horizontalVelocity.z * dt
+                horizontalVelocity *= max(0, 1 - dt * 1.6)
+            } else {
+                horizontalVelocity = .zero
+            }
         }
 
         if let floor = surfaceBelow?(next + SIMD3<Float>(0, 0.08, 0)) {
             if next.y <= floor.y + 0.004 {
+                if !grounded {
+                    landingRecover = 0.16
+                }
                 next.y = floor.y + 0.004
                 verticalVelocity = 0
                 grounded = true
+                isWallRunning = false
+                airJumpsLeft = 1
             } else if grounded && abs(floor.y - next.y) < 0.12 {
-                next.y += (floor.y + 0.004 - next.y) * min(1, dt * 12)
+                next.y += (floor.y + 0.004 - next.y) * min(1, dt * 14)
+            } else if next.y > floor.y + 0.02 {
+                grounded = false
             }
-        } else if grounded {
-            // Keep last known height if the mesh is briefly missing.
+        } else if !isWallRunning {
+            grounded = false
+        }
+
+        if flipKind != .none {
+            flipTime += dt
+            if flipTime >= flipDuration {
+                flipKind = .none
+                flipTime = 0
+            }
+        }
+        if landingRecover > 0 {
+            landingRecover = max(0, landingRecover - dt)
         }
 
         root.setPosition(next, relativeTo: nil)
-        animate(dt: dt, moving: moving)
+        animate(dt: dt, moving: moving || isWallRunning)
+    }
+
+    private func handleJumpInput(wish: SIMD3<Float>, wishLen: Float) {
+        guard jumpQueued else { return }
+        jumpQueued = false
+        if isWallRunning {
+            wallJump(wish: wish, wishLen: wishLen)
+            return
+        }
+        if grounded {
+            verticalVelocity = 1.55
+            grounded = false
+            if wishLen > 0.18 {
+                beginFlip(wish: wish)
+            }
+            return
+        }
+        if airJumpsLeft > 0 {
+            airJumpsLeft -= 1
+            verticalVelocity = 1.42
+            if wishLen > 0.12 {
+                beginFlip(wish: wish)
+            } else {
+                beginFlip(wish: cameraForwardFlat)
+            }
+        }
+    }
+
+    private func wallJump(wish: SIMD3<Float>, wishLen: Float) {
+        isWallRunning = false
+        grounded = false
+        airJumpsLeft = 1
+        verticalVelocity = 1.48
+        var push = wallNormal * 0.95
+        if wishLen > 0.1 {
+            push += GameMath.safeNormalize(wish) * 0.28
+        } else {
+            push += wallTangent * 0.22
+        }
+        horizontalVelocity = SIMD3<Float>(push.x, 0, push.z)
+        beginFlip(wish: wallSide > 0 ? -cameraRightFlat : cameraRightFlat)
+        wallRunTime = 0
+    }
+
+    private func tryStartWallRun(from p: SIMD3<Float>, wish: SIMD3<Float>, wishLen: Float) {
+        guard wishLen > 0.22, verticalVelocity < 1.1 else { return }
+        guard let wall = detectWall(from: p, wish: wish) else { return }
+        let n = wall.normal
+        var tangent = simd_cross(SIMD3<Float>(0, 1, 0), n)
+        tangent = GameMath.safeNormalize(SIMD3<Float>(tangent.x, 0, tangent.z), fallback: cameraForwardFlat)
+        if simd_dot(tangent, wish) < 0 { tangent = -tangent }
+        wallNormal = n
+        wallTangent = tangent
+        wallSide = simd_dot(n, cameraRightFlat) >= 0 ? -1 : 1
+        isWallRunning = true
+        wallRunTime = 0
+        grounded = false
+        verticalVelocity = max(verticalVelocity, 0.18)
+        airJumpsLeft = 1
+    }
+
+    private func updateWallRun(dt: Float, wish: SIMD3<Float>, wishLen: Float, next: inout SIMD3<Float>) -> Bool {
+        wallRunTime += dt
+        guard wishLen > 0.16, wallRunTime < 1.55, let wall = detectWall(from: next, wish: wish) else {
+            isWallRunning = false
+            return false
+        }
+        wallNormal = wall.normal
+        var tangent = simd_cross(SIMD3<Float>(0, 1, 0), wallNormal)
+        tangent = GameMath.safeNormalize(SIMD3<Float>(tangent.x, 0, tangent.z), fallback: wallTangent)
+        if simd_dot(tangent, wallTangent) < 0 { tangent = -tangent }
+        if wishLen > 0.16 && simd_dot(tangent, wish) < 0 { tangent = -tangent }
+        wallTangent = tangent
+        let speed: Float = 0.78 + 0.28 * min(1, wishLen)
+        next += wallTangent * speed * dt
+        let standOff: Float = 0.030
+        let attached = wall.point + wallNormal * standOff
+        next.x += (attached.x - next.x) * min(1, dt * 14)
+        next.z += (attached.z - next.z) * min(1, dt * 14)
+        walkPhase += dt * 14
+        return true
+    }
+
+    private func detectWall(from p: SIMD3<Float>, wish: SIMD3<Float>) -> (point: SIMD3<Float>, normal: SIMD3<Float>)? {
+        guard let probe = wallProbe else { return nil }
+        let chest = p + SIMD3<Float>(0, height * 0.58, 0)
+        var dirs: [SIMD3<Float>] = [cameraRightFlat, -cameraRightFlat, cameraForwardFlat, -cameraForwardFlat]
+        if simd_length(wish) > 0.08 {
+            dirs.append(GameMath.safeNormalize(wish))
+        }
+        var best: (point: SIMD3<Float>, normal: SIMD3<Float>)? = nil
+        var bestD = Float.greatestFiniteMagnitude
+        for dir in dirs {
+            guard let hit = probe(chest, dir, 0.14) else { continue }
+            var n = GameMath.safeNormalize(hit.normal, fallback: -dir)
+            if simd_dot(n, dir) > 0 { n = -n }
+            if abs(n.y) > 0.42 { continue }
+            n.y = 0
+            n = GameMath.safeNormalize(n, fallback: -dir)
+            let d = simd_distance(chest, hit.point)
+            if d < bestD {
+                bestD = d
+                best = (hit.point, n)
+            }
+        }
+        return best
+    }
+
+    private func beginFlip(wish: SIMD3<Float>) {
+        let forwardAmt = simd_dot(wish, cameraForwardFlat)
+        let sideAmt = simd_dot(wish, cameraRightFlat)
+        if abs(sideAmt) > abs(forwardAmt) + 0.08 {
+            flipKind = sideAmt >= 0 ? .sideRight : .sideLeft
+        } else if forwardAmt < -0.08 {
+            flipKind = .back
+        } else {
+            flipKind = .front
+        }
+        flipTime = 0
     }
 
     private func isWalkable(from a: SIMD3<Float>, to b: SIMD3<Float>) -> Bool {
@@ -161,14 +391,51 @@ final class MirageCharacterController {
     }
 
     private func animate(dt: Float, moving: Bool) {
-        let swing: Float = moving && grounded ? sin(walkPhase) * 0.55 : 0
+        let swing: Float = (moving && (grounded || isWallRunning)) ? sin(walkPhase) * (isWallRunning ? 0.72 : 0.55) : 0
         leftLeg.orientation = simd_quatf(angle: swing, axis: SIMD3<Float>(1, 0, 0))
         rightLeg.orientation = simd_quatf(angle: -swing, axis: SIMD3<Float>(1, 0, 0))
-        let arm: Float = grounded ? -0.85 : -0.35
+        let arm: Float = grounded ? -0.85 : (isWallRunning ? -0.55 : -0.35)
         leftArm.orientation = simd_quatf(angle: arm, axis: SIMD3<Float>(1, 0, 0))
         rightArm.orientation = simd_quatf(angle: arm - pitch * 0.4, axis: SIMD3<Float>(1, 0, 0))
         headPivot.orientation = simd_quatf(angle: pitch, axis: SIMD3<Float>(1, 0, 0))
-        _ = dt
+
+        var pose = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
+        if isWallRunning {
+            pose = simd_quatf(angle: wallSide * 0.42, axis: SIMD3<Float>(0, 0, 1))
+        }
+        if flipKind != .none {
+            let u = GameMath.clamp(flipTime / max(0.05, flipDuration), 0, 1)
+            let eased = u * u * (3 - 2 * u)
+            let angle = eased * Float.pi * 2
+            let flip: simd_quatf
+            switch flipKind {
+            case .front:
+                flip = simd_quatf(angle: angle, axis: SIMD3<Float>(1, 0, 0))
+            case .back:
+                flip = simd_quatf(angle: -angle, axis: SIMD3<Float>(1, 0, 0))
+            case .sideLeft:
+                flip = simd_quatf(angle: -angle, axis: SIMD3<Float>(0, 0, 1))
+            case .sideRight:
+                flip = simd_quatf(angle: angle, axis: SIMD3<Float>(0, 0, 1))
+            case .none:
+                flip = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
+            }
+            pose = pose * flip
+        } else if landingRecover > 0 {
+            let t = 1 - landingRecover / 0.16
+            pose = simd_slerp(body.orientation, pose, min(1, t + dt * 8))
+        } else if grounded {
+            pose = simd_slerp(body.orientation, pose, min(1, dt * 12))
+        }
+        body.orientation = pose
+        _ = lastMove
+    }
+
+    private func lerpAngle(_ a: Float, _ b: Float, _ t: Float) -> Float {
+        var d = b - a
+        while d > Float.pi { d -= Float.pi * 2 }
+        while d < -Float.pi { d += Float.pi * 2 }
+        return a + d * t
     }
 
     private func mat(_ color: UIColor, metallic: Bool = false) -> PhysicallyBasedMaterial {
