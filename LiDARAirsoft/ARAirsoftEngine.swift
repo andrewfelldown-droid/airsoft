@@ -40,6 +40,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var zombiesAlive = 0
     @Published private(set) var bowDrawProgress: Float = 0
     @Published private(set) var swarmTheme: SwarmTheme = .mixed
+    @Published private(set) var hudPaused = false
+    @Published private(set) var awaitingPortalPlacement = false
+    private var portalTapConsumed = false
 
     let settings = GameSettings()
     let arView: ARView
@@ -226,6 +229,30 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         meshMode = meshMode.next
         applyMeshMode()
         sound.tap()
+    }
+
+    func setMeshVisible(_ visible: Bool) {
+        meshMode = visible ? .wireframe : .off
+        applyMeshMode()
+    }
+
+    func setHUDPaused(_ paused: Bool) {
+        hudPaused = paused
+        if paused {
+            triggerDown = false
+            bowDrawing = false
+            bowDrawProgress = 0
+        }
+    }
+
+    func beginPortalPlacement() {
+        awaitingPortalPlacement = true
+        setHUDPaused(false)
+        showCallout("TAP A WALL OR WINDOW")
+    }
+
+    func cancelPortalPlacement() {
+        awaitingPortalPlacement = false
     }
 
     private func applyMeshMode() {
@@ -437,6 +464,13 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     // MARK: - Player input
 
     func triggerPressed() {
+        if hudPaused { return }
+        if awaitingPortalPlacement {
+            _ = placePortalAtReticle()
+            awaitingPortalPlacement = false
+            portalTapConsumed = true
+            return
+        }
         triggerDown = true
         shotThisPress = false
         if playerWeapon.isBow {
@@ -453,6 +487,15 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func triggerReleased() {
+        if portalTapConsumed {
+            portalTapConsumed = false
+            triggerDown = false
+            return
+        }
+        if hudPaused || awaitingPortalPlacement {
+            triggerDown = false
+            return
+        }
         triggerDown = false
         if playerWeapon.isBow && bowDrawing {
             fireBow()
@@ -914,11 +957,11 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             }
         }
 
-        if playMode == .botDuel && botPlaced && !roundOver {
+        if !hudPaused && playMode == .botDuel && botPlaced && !roundOver {
             bot.update(dt: dt, playerPosition: cameraPosition)
         }
 
-        if playMode == .zombies {
+        if !hudPaused && playMode == .zombies {
             zombies.update(dt: dt, playerPosition: cameraPosition, sliderHeight: settings.botHeight)
             if wave != zombies.wave { wave = zombies.wave }
             if kills != zombies.kills { kills = zombies.kills }

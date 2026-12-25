@@ -17,8 +17,8 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .pistol: return "Pistol"
         case .smg: return "SMG"
-        case .carbine: return "Carbine"
-        case .shotgun: return "Shotgun"
+        case .carbine: return "Rifle"
+        case .shotgun: return "Sniper"
         case .bow: return "Bow"
         }
     }
@@ -39,8 +39,8 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .pistol: return "PST"
         case .smg: return "SMG"
-        case .carbine: return "M4"
-        case .shotgun: return "SG"
+        case .carbine: return "RFL"
+        case .shotgun: return "SNP"
         case .bow: return "BOW"
         }
     }
