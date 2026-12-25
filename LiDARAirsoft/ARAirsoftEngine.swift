@@ -57,6 +57,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var meshAnchorRefs: [UUID: ARMeshAnchor] = [:]
     private let meshVisualRoot = AnchorEntity(world: SIMD3<Float>(repeating: 0))
     private let botAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
+    private let zombieAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
 
     // Player weapon state
     private var triggerDown = false
@@ -87,7 +88,8 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         arView.scene.addAnchor(meshVisualRoot)
         arView.scene.addAnchor(botAnchor)
         botAnchor.addChild(bot.root)
-        arView.scene.addAnchor(zombies.root)
+        arView.scene.addAnchor(zombieAnchor)
+        zombieAnchor.addChild(zombies.root)
 
         ballistics = BallisticsSystem(arView: arView)
         ballistics.isBotEntity = { [weak self] e in self?.bot.contains(e) ?? false }
