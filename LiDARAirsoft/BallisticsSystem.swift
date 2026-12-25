@@ -30,11 +30,11 @@ struct WorldHit {
     var normal: SIMD3<Float>
     var distance: Float
     var isBot: Bool
-    var isZombie: Bool
+    var isTarget: Bool
     var entity: Entity?
 }
 
-/// Custom sub-stepped raycast ballistics against the real LiDAR collision mesh, bot, and zombies.
+/// Custom sub-stepped raycast ballistics against the real LiDAR collision mesh, bot, and extra targets.
 final class BallisticsSystem {
     unowned let arView: ARView
     let fxRoot = AnchorEntity(world: SIMD3<Float>(repeating: 0))
@@ -43,17 +43,17 @@ final class BallisticsSystem {
 
     var maxBounces: Int = 1
     var isBotEntity: ((Entity) -> Bool)?
-    var isZombieEntity: ((Entity) -> Bool)?
+    var isTargetEntity: ((Entity) -> Bool)?
     var onBotHit: ((Int, Bool) -> Void)?
-    var onZombieHit: ((Entity, Int, Int) -> Void)?
+    var onTargetHit: ((Entity, Int, Int) -> Void)?
     var onPlayerHit: (() -> Void)?
     var onRicochet: ((SIMD3<Float>) -> Void)?
     var onPaintSplat: ((SIMD3<Float>) -> Void)?
     var onArrowThud: ((SIMD3<Float>) -> Void)?
-    var zombieSphereHit: ((SIMD3<Float>, SIMD3<Float>) -> Entity?)?
-    var gnomeHeadHit: ((SIMD3<Float>, SIMD3<Float>) -> Entity?)?
+    var targetSphereHit: ((SIMD3<Float>, SIMD3<Float>) -> Entity?)?
     var botHeadSphere: (() -> (center: SIMD3<Float>, radius: Float)?)?
     var botTorsoSphere: (() -> (center: SIMD3<Float>, radius: Float)?)?
+    var playerHitOrigin: (() -> SIMD3<Float>)?
 
     private var bbs: [BB] = []
     private struct FX {
@@ -76,7 +76,7 @@ final class BallisticsSystem {
     private let defaultGravity: Float = -6.2
     private let defaultHopUp: Float = 2.2
     private let bounceKeep: Float = 0.72
-    private let maxLife: Float = 3.0
+    private let maxLife: Float = 4.5
 
     private let playerTracerMesh = MeshResource.generateBox(size: SIMD3<Float>(0.010, 1, 0.010))
     private let botTracerMesh = MeshResource.generateBox(size: SIMD3<Float>(0.011, 1, 0.011))
@@ -196,9 +196,9 @@ final class BallisticsSystem {
         for h in hits {
             if isEffectEntity(h.entity) { continue }
             let bot = isBotEntity?(h.entity) ?? false
-            let zombie = isZombieEntity?(h.entity) ?? false
+            let target = isTargetEntity?(h.entity) ?? false
             if bot && ignoreBot { continue }
-            if zombie && ignoreBot { continue }
+            if target && ignoreBot { continue }
             let d = h.distance
             guard d.isFinite, d >= 0 else { continue }
             if let b = best, b.distance <= d { continue }
@@ -209,12 +209,12 @@ final class BallisticsSystem {
                 n = simd_normalize(n)
             }
             if simd_dot(n, dir) > 0 { n = -n }
-            best = WorldHit(position: h.position, normal: n, distance: d, isBot: bot, isZombie: zombie, entity: h.entity)
+            best = WorldHit(position: h.position, normal: n, distance: d, isBot: bot, isTarget: target, entity: h.entity)
         }
         return best
     }
 
-    /// Nearest LiDAR / scene hit, ignoring bots, zombies, and effects.
+    /// Nearest LiDAR / scene hit, ignoring bots, extra targets, and effects.
     func nearestWorldHit(origin: SIMD3<Float>, direction: SIMD3<Float>, length: Float) -> WorldHit? {
         guard GameMath.isFinite(origin), length > 0 else { return nil }
         let dir = GameMath.safeNormalize(direction)
@@ -223,7 +223,7 @@ final class BallisticsSystem {
         for h in hits {
             if isEffectEntity(h.entity) { continue }
             if isBotEntity?(h.entity) == true { continue }
-            if isZombieEntity?(h.entity) == true { continue }
+            if isTargetEntity?(h.entity) == true { continue }
             var n = h.normal
             if !GameMath.isFinite(n) || simd_length(n) < 1e-4 {
                 n = -dir
@@ -231,7 +231,7 @@ final class BallisticsSystem {
                 n = simd_normalize(n)
             }
             if simd_dot(n, dir) > 0 { n = -n }
-            return WorldHit(position: h.position, normal: n, distance: h.distance, isBot: false, isZombie: false, entity: h.entity)
+            return WorldHit(position: h.position, normal: n, distance: h.distance, isBot: false, isTarget: false, entity: h.entity)
         }
         return castRay(origin: origin, direction: dir, length: length, ignoreBot: true)
     }
@@ -343,23 +343,17 @@ final class BallisticsSystem {
                         bb.alive = false
                         break
                     }
-                    if let head = gnomeHeadHit?(start, end) {
+                    if let target = targetSphereHit?(start, end) {
                         paintBurst(at: end, color: bb.color)
-                        onZombieHit?(head, bb.bounces, max(bb.damage, 2))
-                        bb.alive = false
-                        break
-                    }
-                    if let zombie = zombieSphereHit?(start, end) {
-                        paintBurst(at: end, color: bb.color)
-                        onZombieHit?(zombie, bb.bounces, bb.damage)
+                        onTargetHit?(target, bb.bounces, bb.damage)
                         bb.alive = false
                         break
                     }
                 }
                 if let hit = castRay(origin: start, direction: dir, length: dist + 0.004) {
-                    if hit.isZombie, bb.owner == .player, let entity = hit.entity {
+                    if hit.isTarget, bb.owner == .player, let entity = hit.entity {
                         paintBurst(at: hit.position, color: bb.color)
-                        onZombieHit?(entity, bb.bounces, bb.damage)
+                        onTargetHit?(entity, bb.bounces, bb.damage)
                         bb.alive = false
                         break
                     }
@@ -370,7 +364,7 @@ final class BallisticsSystem {
                             bb.alive = false
                             break
                         }
-                    } else if !hit.isZombie {
+                    } else if !hit.isTarget {
                         if bb.isSlingshot {
                             if bb.bounces < 1 {
                                 let n = hit.normal
@@ -439,7 +433,8 @@ final class BallisticsSystem {
             }
 
             if bb.owner == .bot && bb.age > 0.05 {
-                if segmentDistance(point: cameraPosition, a: start, b: end) < playerHitRadius {
+                let victim = playerHitOrigin?() ?? cameraPosition
+                if segmentDistance(point: victim, a: start, b: end) < playerHitRadius {
                     hitSpark(at: end, color: bb.color)
                     onPlayerHit?()
                     bb.alive = false
@@ -472,7 +467,7 @@ final class BallisticsSystem {
     private func isEffectEntity(_ entity: Entity) -> Bool {
         var e: Entity? = entity
         while let cur = e {
-            if cur.name == "fx" || cur.name == "splatter" || cur.name == "arrow" || cur.name == "portal" { return true }
+            if cur.name == "fx" || cur.name == "splatter" || cur.name == "arrow" || cur.name == "portal" || cur.name == "mirage-marker" { return true }
             e = cur.parent
         }
         return false

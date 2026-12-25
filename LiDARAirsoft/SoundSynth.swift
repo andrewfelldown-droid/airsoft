@@ -20,6 +20,9 @@ enum GameSound {
     case arrowThud
     case headshot
     case slingshotSnap
+    case quack
+    case duckHit
+    case mirageToss
 }
 
 /// Procedurally synthesized warm, ear-friendly paintball sounds (no audio files needed).
@@ -234,6 +237,28 @@ final class SoundSynth {
             let zip = self.sine(310.0 - 80.0 * min(1.0, t / 0.16), t) * 0.16
             let wood = self.triangle(110.0, t) * 0.14
             return Float((twang + zip + wood) * env * 0.42)
+        }
+
+        buffers[.quack] = makeBuffer(0.22) { t in
+            let env = self.softEnv(t, attack: 0.008, decay: 12.0)
+            let wobble = 18.0 * sin(2.0 * Double.pi * 9.0 * t)
+            let body = self.sine(268.0 + wobble, t) * 0.52
+            let nasal = self.triangle(410.0 + wobble * 0.4, t) * 0.16
+            return Float((body + nasal) * env * 0.40)
+        }
+
+        buffers[.duckHit] = makeBuffer(0.26) { t in
+            let env = self.softEnv(t, attack: 0.005, decay: 11.0)
+            let pop = self.sine(180.0 - 40.0 * min(1.0, t / 0.2), t) * 0.40
+            let quack = self.sine(300.0 - 70.0 * min(1.0, t / 0.22), t) * 0.28
+            return Float((pop + quack) * env * 0.44)
+        }
+
+        buffers[.mirageToss] = makeBuffer(0.24) { t in
+            let env = self.softEnv(t, attack: 0.01, decay: 10.0)
+            let rise = self.sine(240.0 + 180.0 * min(1.0, t / 0.2), t) * 0.42
+            let shimmer = self.triangle(520.0, t) * 0.12
+            return Float((rise + shimmer) * env * 0.40)
         }
     }
 }

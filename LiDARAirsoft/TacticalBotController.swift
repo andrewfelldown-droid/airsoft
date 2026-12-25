@@ -11,6 +11,7 @@ final class TacticalBotController {
     private let torsoPivot = Entity()
     private let headPivot = Entity()
     private var visor: ModelEntity?
+    private var glint: ModelEntity?
     private var leftArm = Entity()
     private var rightArm = Entity()
     private var leftLeg = Entity()
@@ -22,8 +23,9 @@ final class TacticalBotController {
     private let authoredHeight: Float = 1.8
 
     private(set) var state: BotState = .idle
-    private(set) var height: Float = 1.75
+    private(set) var height: Float = GameSettings.defaultToyHeight
     var scale: Float { height / authoredHeight }
+    var combatRole: BotCombatRole = .soldier
 
     var position: SIMD3<Float> { root.position(relativeTo: nil) }
     var isPlaced = false
@@ -160,6 +162,11 @@ final class TacticalBotController {
         v.position = SIMD3<Float>(0, 0.13, -0.115)
         headPivot.addChild(v)
         visor = v
+        let g = ModelEntity(mesh: .generateSphere(radius: 0.028), materials: [UnlitMaterial(color: Palette.visorGlint)])
+        g.position = SIMD3<Float>(0.04, 0.14, -0.14)
+        g.isEnabled = false
+        headPivot.addChild(g)
+        glint = g
 
         // Arms (pivot at shoulder)
         for side in [-1, 1] as [Float] {
@@ -277,8 +284,29 @@ final class TacticalBotController {
         root.setOrientation(GameMath.yawFacing(dir), relativeTo: nil)
         root.isEnabled = true
         isPlaced = true
-        beginOpeningCoverSprint(playerPosition: target)
+        if combatRole == .sniper {
+            beginSniperHide(playerPosition: target)
+        } else {
+            beginOpeningCoverSprint(playerPosition: target)
+        }
         ammo = weapon.magazineSize
+    }
+
+    func beginSniperHide(playerPosition: SIMD3<Float>) {
+        openingLockRemaining = 0
+        enter(.sniperHide)
+        if let c = pickCoverPoint(playerPosition: playerPosition, flank: true) {
+            moveTarget = c
+            coverPoint = c
+            enter(.sniperRelocate)
+        } else if let far = pickFarthestLateralCover(playerPosition: playerPosition) {
+            moveTarget = far
+            coverPoint = far
+            enter(.sniperRelocate)
+        } else {
+            coverPoint = position
+            enter(.sniperHide)
+        }
     }
 
     func beginOpeningCoverSprint(playerPosition: SIMD3<Float>) {
@@ -304,7 +332,7 @@ final class TacticalBotController {
         var bestScore: Float = -Float.greatestFiniteMagnitude
         for p in pts {
             let dHere = GameMath.horizontalDistance(p, here)
-            if dHere < 0.3 || dHere > 7.0 { continue }
+            if dHere < 0.3 || dHere > ScanRange.coverSearch { continue }
             let rel = GameMath.safeNormalize(SIMD3<Float>(p.x - playerPosition.x, 0, p.z - playerPosition.z))
             let lateral = simd_length(simd_cross(playerSide, rel))
             let hidden = !(lineOfSight?(p + SIMD3<Float>(0, 1.2 * scale, 0), playerPosition) ?? true)
@@ -354,7 +382,14 @@ final class TacticalBotController {
         stateTime = 0
         switch s {
         case .peekAndFire:
-            burstLeft = max(1, Int((Float(weapon.botBurst) * difficulty.burstScale).rounded()))
+            if combatRole == .sniper {
+                burstLeft = 1
+            } else {
+                burstLeft = max(1, Int((Float(weapon.botBurst) * difficulty.burstScale).rounded()))
+            }
+            burstPauseTimer = 0
+        case .sniperGlint:
+            burstLeft = 1
             burstPauseTimer = 0
         case .reload:
             reloadTimer = weapon.reloadTime
@@ -393,6 +428,13 @@ final class TacticalBotController {
         decisionTimer -= dt
         let speed = 1.35 * scale * (playstyle == .rusher ? 1.35 : 1.0)
         var moving = false
+
+        if combatRole == .sniper {
+            moving = updateSniper(dt: dt, playerPosition: playerPosition, sees: sees, reacted: reacted, speed: speed)
+            snapToSurface(dt: dt)
+            animate(dt: dt, moving: moving, playerPosition: playerPosition)
+            return
+        }
 
         switch state {
         case .openingCoverSprint:
@@ -508,6 +550,9 @@ final class TacticalBotController {
 
         case .eliminated:
             break
+
+        case .sniperHide, .sniperGlint, .sniperRelocate:
+            enter(.inCover)
         }
 
         // Combat strafe while engaging in the open.
@@ -515,7 +560,7 @@ final class TacticalBotController {
             strafeTimer -= dt
             if strafeTimer <= 0 {
                 strafeTimer = Float.random(in: 0.6...1.2)
-                strafeDir = [-1, 0, 1].randomElement() ?? 0
+                strafeDir = Float([-1, 0, 1].randomElement() ?? 0)
             }
             if strafeDir != 0 {
                 let toPlayer = GameMath.safeNormalize(SIMD3<Float>(playerPosition.x - position.x, 0, playerPosition.z - position.z))
@@ -587,7 +632,7 @@ final class TacticalBotController {
         let playerSide = GameMath.safeNormalize(SIMD3<Float>(here.x - playerPosition.x, 0, here.z - playerPosition.z))
         for p in pts {
             let dHere = GameMath.horizontalDistance(p, here)
-            if dHere < 0.25 * max(scale, 0.3) || dHere > 6.0 { continue }
+            if dHere < 0.25 * max(scale, 0.3) || dHere > ScanRange.coverSearch { continue }
             let dPlayer = GameMath.horizontalDistance(p, playerPosition)
             if dPlayer < 1.0 { continue }
             let standEye = p + SIMD3<Float>(0, 1.55 * scale, 0)
@@ -624,7 +669,7 @@ final class TacticalBotController {
         for p in pts {
             let dPlayer = GameMath.horizontalDistance(p, playerPosition)
             let dHere = GameMath.horizontalDistance(p, here)
-            if dPlayer < 1.2 || dHere < 0.3 || dHere > 5 { continue }
+            if dPlayer < 1.2 || dHere < 0.3 || dHere > ScanRange.coverSearch { continue }
             if dPlayer > GameMath.horizontalDistance(here, playerPosition) { continue }
             var score = -dPlayer - dHere * 0.2 + Float.random(in: 0...0.5)
             let eye = p + SIMD3<Float>(0, 1.55 * scale, 0)
@@ -642,7 +687,7 @@ final class TacticalBotController {
         var options: [SIMD3<Float>] = []
         for c in pts {
             let d = GameMath.horizontalDistance(c, p)
-            if d > 0.4 && d < 3.5 && GameMath.horizontalDistance(c, playerPosition) > 0.8 {
+            if d > 0.4 && d < min(8.0, ScanRange.coverSearch) && GameMath.horizontalDistance(c, playerPosition) > 0.8 {
                 options.append(c)
             }
         }
@@ -754,7 +799,11 @@ final class TacticalBotController {
     private func fireBurst(dt: Float, playerPosition: SIMD3<Float>) {
         if openingLockRemaining > 0 { return }
         if !canFireAt(playerPosition) {
-            startRelocation(playerPosition: playerPosition)
+            if combatRole == .sniper {
+                startSniperRelocation(playerPosition: playerPosition)
+            } else {
+                startRelocation(playerPosition: playerPosition)
+            }
             return
         }
         if burstLeft <= 0 {
@@ -795,7 +844,7 @@ final class TacticalBotController {
 
     private func animate(dt: Float, moving: Bool, playerPosition: SIMD3<Float>) {
         // Crouch in cover, stand when peeking.
-        let wantCrouch: Float = (state == .inCover || state == .reload || state == .eliminated || (state == .openingCoverSprint && moveTarget == nil)) ? 1 : 0
+        let wantCrouch: Float = (state == .inCover || state == .reload || state == .eliminated || state == .sniperHide || (state == .openingCoverSprint && moveTarget == nil)) ? 1 : 0
         crouchAmount += (wantCrouch - crouchAmount) * min(1, dt * 6)
         let wantLean: Float = state == .peekAndFire ? 0.0 : 0
         leanAmount += (wantLean - leanAmount) * min(1, dt * 6)
@@ -836,13 +885,98 @@ final class TacticalBotController {
             color = Palette.visorHit
         } else {
             switch state {
-            case .peekAndFire, .rush: color = Palette.visorFiring
-            case .inCover, .moveToCover, .flank, .reload, .hitReact, .openingCoverSprint: color = Palette.visorAlert
+            case .peekAndFire, .rush, .sniperGlint: color = state == .sniperGlint ? Palette.visorGlint : Palette.visorFiring
+            case .inCover, .moveToCover, .flank, .reload, .hitReact, .openingCoverSprint, .sniperHide, .sniperRelocate: color = Palette.visorAlert
             case .eliminated: color = UIColor(white: 0.15, alpha: 1)
             default: color = Palette.visorPatrol
             }
         }
         v.model?.materials = [UnlitMaterial(color: color)]
+        glint?.isEnabled = state == .sniperGlint
+    }
+
+    // MARK: - Sniper
+
+    private func updateSniper(dt: Float, playerPosition: SIMD3<Float>, sees: Bool, reacted: Bool, speed: Float) -> Bool {
+        var moving = false
+        switch state {
+        case .sniperRelocate, .moveToCover, .flank, .openingCoverSprint:
+            if let t = moveTarget {
+                moving = move(toward: t, speed: speed * 1.15, dt: dt)
+                if !moving {
+                    coverPoint = position
+                    moveTarget = nil
+                    enter(.sniperHide)
+                }
+            } else {
+                enter(.sniperHide)
+            }
+
+        case .sniperHide, .inCover, .idle, .patrol:
+            faceToward(playerPosition, dt: dt, rate: 2.2)
+            let hold = max(2.8, playstyle.coverHold + 1.6)
+            if ammo <= 0 {
+                enter(.reload)
+            } else if stateTime >= hold * Float.random(in: 0.85...1.2) {
+                peekSide = Bool.random() ? 1 : -1
+                peekPoint = computePeekPoint(playerPosition: playerPosition)
+                enter(.sniperGlint)
+            }
+
+        case .sniperGlint:
+            var hasLOS = sees
+            if let pp = peekPoint, !hasLOS {
+                moving = move(toward: pp, speed: speed * 0.7, dt: dt)
+                hasLOS = canSeePlayer(playerPosition)
+            }
+            faceToward(playerPosition, dt: dt, rate: 7)
+            if hasLOS && (reacted || stateTime > 0.35) {
+                fireBurst(dt: dt, playerPosition: playerPosition)
+                if let cp = coverPoint {
+                    moveTarget = cp
+                }
+                if Float.random(in: 0...1) < 0.55 {
+                    startSniperRelocation(playerPosition: playerPosition)
+                } else {
+                    enter(.sniperHide)
+                }
+            } else if stateTime > 1.15 {
+                startSniperRelocation(playerPosition: playerPosition)
+            }
+
+        case .peekAndFire:
+            enter(.sniperGlint)
+
+        case .reload:
+            reloadTimer -= dt
+            faceToward(playerPosition, dt: dt, rate: 2)
+            if reloadTimer <= 0 {
+                ammo = weapon.magazineSize
+                enter(.sniperHide)
+            }
+
+        case .hitReact:
+            if stateTime > 0.22 {
+                startSniperRelocation(playerPosition: playerPosition)
+            }
+
+        case .rush:
+            startSniperRelocation(playerPosition: playerPosition)
+
+        case .eliminated:
+            break
+        }
+        return moving
+    }
+
+    private func startSniperRelocation(playerPosition: SIMD3<Float>) {
+        if let c = pickCoverPoint(playerPosition: playerPosition, flank: true) {
+            moveTarget = c
+            enter(.sniperRelocate)
+        } else {
+            moveTarget = pickPatrolPoint(near: position, playerPosition: playerPosition)
+            enter(.sniperRelocate)
+        }
     }
 
     var respawnCountdown: Int {

@@ -1,6 +1,7 @@
 import SwiftUI
 import RealityKit
 import ARKit
+import simd
 
 struct ARViewport: UIViewRepresentable {
     let engine: ARAirsoftEngine
@@ -18,75 +19,55 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geo in
             let portrait = geo.size.height >= geo.size.width
+            let insets = geo.safeAreaInsets
             ZStack {
                 ARViewport(engine: engine)
                     .ignoresSafeArea()
 
-                Color.clear
-                    .contentShape(Rectangle())
-                    .ignoresSafeArea()
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { _ in
-                                if !screenFireHeld {
-                                    screenFireHeld = true
-                                    engine.triggerPressed()
+                if engine.phase == .playing && engine.playMode != .mirage {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .ignoresSafeArea()
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { _ in
+                                    if !screenFireHeld {
+                                        screenFireHeld = true
+                                        engine.triggerPressed()
+                                    }
                                 }
-                            }
-                            .onEnded { _ in
-                                screenFireHeld = false
-                                engine.triggerReleased()
-                            }
-                    )
+                                .onEnded { _ in
+                                    screenFireHeld = false
+                                    engine.triggerReleased()
+                                }
+                        )
+                }
 
-                if engine.playerDamagePulse > 0 {
+                if engine.phase == .mainMenu || engine.phase == .scanRoom {
+                    Color.black.opacity(engine.phase == .mainMenu ? 0.48 : 0.28)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+
+                if engine.playerDamagePulse > 0 && engine.phase == .playing {
                     DamageVignette(trigger: engine.playerDamagePulse)
                         .ignoresSafeArea()
                         .allowsHitTesting(false)
                 }
 
-                VStack(spacing: portrait ? 6 : 8) {
-                    compactTopBar
-                    Spacer()
-                        .allowsHitTesting(false)
-                    compactBottomBar(portrait: portrait)
-                }
-                .padding(.horizontal, portrait ? 10 : 16)
-                .padding(.vertical, portrait ? 8 : 10)
-
-                crosshair
-                    .allowsHitTesting(false)
-
-                if engine.playerWeapon.isBow && engine.bowDrawProgress > 0 {
-                    Circle()
-                        .trim(from: 0, to: CGFloat(engine.bowDrawProgress))
-                        .stroke(engine.bowDrawProgress >= 1 ? Color.yellow : Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .frame(width: 54, height: 54)
-                        .rotationEffect(.degrees(-90))
-                        .allowsHitTesting(false)
-                }
-
-                if !engine.callout.isEmpty {
-                    Text(engine.callout)
-                        .font(.system(size: 22, weight: .black, design: .rounded))
-                        .foregroundStyle(engine.callout.contains("RICOCHET") || engine.callout.contains("BANK") || engine.callout.contains("HEADSHOT") ? Color.yellow : Color.white)
-                        .shadow(color: .black.opacity(0.8), radius: 4)
-                        .offset(y: -70)
-                        .allowsHitTesting(false)
-                }
-
-                if engine.awaitingPortalPlacement {
-                    VStack {
-                        Spacer()
-                        Text("TAP A WALL OR WINDOW TO PLACE PORTAL")
-                            .font(.system(size: 12, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(.black.opacity(0.62), in: Capsule())
-                            .padding(.bottom, 92)
-                    }
-                    .allowsHitTesting(false)
+                switch engine.phase {
+                case .mainMenu:
+                    MainMenuOverlay(engine: engine, portrait: portrait, accent: accent)
+                        .padding(.top, max(8, insets.top))
+                        .padding(.bottom, max(8, insets.bottom))
+                        .padding(.horizontal, portrait ? 14 : 22)
+                case .scanRoom:
+                    ScanRoomOverlay(engine: engine, portrait: portrait, accent: accent)
+                        .padding(.top, max(8, insets.top))
+                        .padding(.bottom, max(8, insets.bottom))
+                        .padding(.horizontal, portrait ? 14 : 22)
+                case .playing:
+                    playingHUD(portrait: portrait, insets: insets)
                 }
             }
         }
@@ -96,14 +77,56 @@ struct ContentView: View {
         .sheet(isPresented: $showSettings, onDismiss: {
             engine.setHUDPaused(false)
         }) {
-            PlaySettingsSheet(engine: engine, onPlacePortal: {
-                showSettings = false
-                engine.beginPortalPlacement()
-            })
-            .presentationDetents([.medium, .large])
+            PlaySettingsSheet(engine: engine)
+                .presentationDetents([.medium, .large])
         }
         .onChange(of: showSettings) { _, open in
             engine.setHUDPaused(open)
+        }
+    }
+
+    private func playingHUD(portrait: Bool, insets: EdgeInsets) -> some View {
+        ZStack {
+            if engine.playMode == .mirage {
+                MirageControlsOverlay(engine: engine)
+                    .ignoresSafeArea()
+            }
+
+            VStack(spacing: portrait ? 6 : 8) {
+                compactTopBar
+                Spacer()
+                    .allowsHitTesting(false)
+                compactBottomBar(portrait: portrait)
+            }
+            .padding(.horizontal, portrait ? 10 : 16)
+            .padding(.top, max(6, insets.top > 20 ? 4 : 8))
+            .padding(.bottom, max(6, insets.bottom > 0 ? 4 : 8))
+
+            if engine.playMode != .mirage {
+                crosshair
+                    .allowsHitTesting(false)
+
+                if engine.bowDrawProgress > 0 {
+                    Circle()
+                        .trim(from: 0, to: CGFloat(engine.bowDrawProgress))
+                        .stroke(engine.bowDrawProgress >= 1 ? Color.yellow : Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .frame(width: 54, height: 54)
+                        .rotationEffect(.degrees(-90))
+                        .allowsHitTesting(false)
+                }
+            } else {
+                mirageReticle
+                    .allowsHitTesting(false)
+            }
+
+            if !engine.callout.isEmpty {
+                Text(engine.callout)
+                    .font(.system(size: portrait ? 20 : 22, weight: .black, design: .rounded))
+                    .foregroundStyle(engine.callout.contains("RICOCHET") || engine.callout.contains("BANK") || engine.callout.contains("HEADSHOT") || engine.callout.contains("STREAK") ? Color.yellow : Color.white)
+                    .shadow(color: .black.opacity(0.8), radius: 4)
+                    .offset(y: portrait ? -70 : -48)
+                    .allowsHitTesting(false)
+            }
         }
     }
 
@@ -111,6 +134,17 @@ struct ContentView: View {
         HStack(spacing: 8) {
             statusCluster
             Spacer(minLength: 8)
+            Button {
+                engine.openMainMenu()
+            } label: {
+                Text("MENU")
+                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+            }
             Button {
                 showSettings = true
             } label: {
@@ -129,7 +163,7 @@ struct ContentView: View {
         HStack(spacing: 8) {
             healthPips
             scoreText
-            Text(engine.playMode.title)
+            Text(engine.playMode.hudTitle)
                 .font(.system(size: 10, weight: .heavy, design: .rounded))
                 .foregroundStyle(accent)
         }
@@ -140,8 +174,8 @@ struct ContentView: View {
 
     private var scoreText: some View {
         Group {
-            if engine.playMode == .zombies {
-                Text("W\(engine.wave)  \(engine.kills)K")
+            if engine.playMode == .duckHunt {
+                Text("W\(engine.wave)  \(engine.kills)  ×\(engine.duckStreak)")
             } else {
                 Text("\(engine.playerScore)–\(engine.botScore)")
             }
@@ -163,32 +197,53 @@ struct ContentView: View {
 
     private func compactBottomBar(portrait: Bool) -> some View {
         VStack(spacing: 6) {
-            weaponSwitcher(portrait: portrait)
             HStack(spacing: 8) {
                 ammoReload
-                if engine.playerWeapon.isBow {
-                    bowGauge
+                bowGauge
+                if engine.playMode == .mirage {
+                    mirageButtons
                 }
                 Spacer(minLength: 0)
+            }
+            if engine.playMode == .mirage {
+                Text(portrait ? "Left stick move · Right stick aim · Double-tap jump / shoot" : "Left: move   Right: aim   Double-tap left jump · right shoot")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .allowsHitTesting(false)
             }
         }
     }
 
-    private func weaponSwitcher(portrait: Bool) -> some View {
-        HStack(spacing: 4) {
-            ForEach(WeaponKind.allCases) { w in
-                Button { engine.selectWeapon(w) } label: {
-                    Text(portrait ? w.shortTitle : w.title.uppercased())
-                        .font(.system(size: portrait ? 10 : 11, weight: .heavy, design: .rounded))
-                        .foregroundStyle(engine.playerWeapon == w ? .black : .white)
-                        .padding(.horizontal, portrait ? 7 : 9)
-                        .padding(.vertical, 6)
-                        .background(engine.playerWeapon == w ? accent : Color.white.opacity(0.08), in: Capsule())
-                }
+    private var mirageButtons: some View {
+        HStack(spacing: 6) {
+            Button { engine.throwMirage() } label: {
+                Text(engine.mirageActive ? "RETHROW" : "THROW MIRAGE")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(accent, in: Capsule())
+            }
+            Button { engine.mirageShoot() } label: {
+                Text("SHOOT")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.55), in: Capsule())
+            }
+            Button { engine.recallMirage() } label: {
+                Text("RECALL")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.55), in: Capsule())
             }
         }
-        .padding(4)
-        .background(.black.opacity(0.55), in: Capsule())
     }
 
     private var ammoReload: some View {
@@ -197,7 +252,7 @@ struct ContentView: View {
                 Text("\(engine.ammo)")
                     .font(.system(size: 20, weight: .black, design: .monospaced))
                     .foregroundStyle(engine.ammo == 0 ? .red : .white)
-                Text("/ \(engine.playerWeapon.magazineSize)")
+                Text("/ \(WeaponKind.bow.magazineSize)")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(.secondary)
                 Text(engine.isReloading ? "…" : "RELOAD")
@@ -222,7 +277,7 @@ struct ContentView: View {
 
     private var bowGauge: some View {
         HStack(spacing: 6) {
-            Text("DRAW")
+            Text("BOW")
                 .font(.system(size: 10, weight: .heavy, design: .rounded))
                 .foregroundStyle(.white.opacity(0.8))
             GeometryReader { geo in
@@ -230,7 +285,7 @@ struct ContentView: View {
                     Capsule().fill(Color.white.opacity(0.12))
                     Capsule()
                         .fill(engine.bowDrawProgress >= 1 ? Color.yellow : accent)
-                        .frame(width: geo.size.width * CGFloat(engine.bowDrawProgress))
+                        .frame(width: geo.size.width * CGFloat(engine.playMode == .mirage ? 1 : engine.bowDrawProgress))
                 }
             }
             .frame(width: 72, height: 8)
@@ -269,21 +324,294 @@ struct ContentView: View {
             }
         }
     }
+
+    private var mirageReticle: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.cyan.opacity(0.9), lineWidth: 1.5)
+                .frame(width: 26, height: 26)
+            Circle()
+                .fill(Color.cyan)
+                .frame(width: 3, height: 3)
+            if engine.hitmarker != .none {
+                ForEach(0..<4, id: \.self) { i in
+                    Rectangle()
+                        .fill(Color.yellow)
+                        .frame(width: 3, height: 12)
+                        .offset(y: -13)
+                        .rotationEffect(.degrees(45 + Double(i) * 90))
+                }
+            }
+        }
+        .offset(y: -18)
+    }
+}
+
+struct MainMenuOverlay: View {
+    @ObservedObject var engine: ARAirsoftEngine
+    let portrait: Bool
+    let accent: Color
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+        VStack(spacing: portrait ? 14 : 10) {
+            Text("LIDAR AIRSOFT")
+                .font(.system(size: portrait ? 28 : 24, weight: .black, design: .rounded))
+                .foregroundStyle(.white)
+            Text(engine.lidarAvailable ? "Scan a room or long hallway, then pick a mode." : "LiDAR unavailable — plane tracking still works.")
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.82))
+                .multilineTextAlignment(.center)
+
+            let columns = portrait ? [GridItem(.flexible()), GridItem(.flexible())] : [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(PlayMode.allCases) { mode in
+                    Button {
+                        engine.chooseMode(mode)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Image(systemName: mode.symbol)
+                                .font(.system(size: 20, weight: .bold))
+                            Text(mode.title.uppercased())
+                                .font(.system(size: 13, weight: .black, design: .rounded))
+                            Text(mode.blurb)
+                                .font(.system(size: 11, weight: .medium, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.78))
+                                .lineLimit(portrait ? 3 : 4)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: portrait ? 118 : 132, alignment: .topLeading)
+                        .padding(12)
+                        .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(engine.selectedMode == mode ? accent : Color.white.opacity(0.16), lineWidth: 1.5)
+                        )
+                    }
+                }
+            }
+
+            Button {
+                engine.openScanRoom()
+            } label: {
+                Text("MAP AREA  ·  SCAN ROOM")
+                    .font(.system(size: 15, weight: .black, design: .rounded))
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(accent, in: Capsule())
+            }
+
+            HStack {
+                Text(engine.savedMapAvailable ? "Saved map available" : "No saved map")
+                Spacer()
+                Text("Mesh \(engine.meshAnchorCount)")
+                Text(engine.trackingText)
+            }
+            .font(.system(size: 11, weight: .bold, design: .rounded))
+            .foregroundStyle(.white.opacity(0.8))
+        }
+        }
+    }
+}
+
+struct ScanRoomOverlay: View {
+    @ObservedObject var engine: ARAirsoftEngine
+    let portrait: Bool
+    let accent: Color
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+        VStack(spacing: 12) {
+            HStack {
+                Button {
+                    engine.openMainMenu()
+                } label: {
+                    Text("MENU")
+                        .font(.system(size: 12, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.black.opacity(0.55), in: Capsule())
+                }
+                Spacer()
+                Text("SCAN ROOM")
+                    .font(.system(size: 16, weight: .black, design: .rounded))
+                    .foregroundStyle(.white)
+                Spacer()
+                Text(engine.selectedMode.hudTitle)
+                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.55), in: Capsule())
+            }
+
+            Spacer()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Walk the full room or hallway so LiDAR can map walls, floor, and cover. Range is tuned for 20–25 m halls.")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                statusLine("LiDAR mesh anchors", "\(engine.meshAnchorCount)")
+                statusLine("Floor patches", "\(engine.floorCount)")
+                statusLine("Mapping", engine.mappingText)
+                statusLine("Tracking", engine.relocalizing ? "Relocalizing" : engine.trackingText)
+                statusLine("Saved map", engine.savedMapAvailable ? engine.mapStatusText : "No saved map")
+                statusLine("Ready", engine.mapReady ? "Yes — PLAY unlocked" : "Keep scanning")
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            HStack(spacing: 10) {
+                Button { engine.saveWorldMap() } label: {
+                    Text("SAVE MAP")
+                        .font(.system(size: 13, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(.black.opacity(0.62), in: Capsule())
+                        .overlay(Capsule().stroke(.white.opacity(0.2), lineWidth: 1))
+                }
+                Button { engine.loadWorldMap() } label: {
+                    Text("LOAD MAP")
+                        .font(.system(size: 13, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(.black.opacity(0.62), in: Capsule())
+                        .overlay(Capsule().stroke(engine.savedMapAvailable ? accent : Color.white.opacity(0.2), lineWidth: 1))
+                }
+            }
+
+            Button {
+                engine.startPlaying()
+            } label: {
+                Text("PLAY")
+                    .font(.system(size: 20, weight: .black, design: .rounded))
+                    .foregroundStyle(engine.mapReady ? .black : .white.opacity(0.45))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background(engine.mapReady ? accent : Color.white.opacity(0.12), in: Capsule())
+            }
+            .disabled(!engine.mapReady)
+        }
+        }
+    }
+
+    private func statusLine(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+                .foregroundStyle(.white.opacity(0.7))
+            Spacer()
+            Text(value)
+                .foregroundStyle(.white)
+        }
+        .font(.system(size: 12, weight: .bold, design: .rounded))
+    }
+}
+
+struct MirageControlsOverlay: View {
+    @ObservedObject var engine: ARAirsoftEngine
+    @State private var leftOrigin: CGPoint? = nil
+    @State private var rightOrigin: CGPoint? = nil
+    @State private var leftLastTap: Date = .distantPast
+    @State private var rightLastTap: Date = .distantPast
+    @State private var leftMoved = false
+    @State private var rightMoved = false
+
+    var body: some View {
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                stickPad(isLeft: true, size: geo.size)
+                stickPad(isLeft: false, size: geo.size)
+            }
+        }
+    }
+
+    private func stickPad(isLeft: Bool, size: CGSize) -> some View {
+        let origin = isLeft ? leftOrigin : rightOrigin
+        return ZStack {
+            Color.white.opacity(0.001)
+            if let origin {
+                Circle()
+                    .stroke(Color.white.opacity(0.28), lineWidth: 2)
+                    .frame(width: 92, height: 92)
+                    .position(origin)
+                Circle()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(width: 36, height: 36)
+                    .position(knobPosition(origin: origin, stick: isLeft ? engine.moveStick : engine.lookStick))
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    if isLeft {
+                        if leftOrigin == nil { leftOrigin = value.startLocation }
+                        leftMoved = leftMoved || hypot(value.translation.width, value.translation.height) > 12
+                        engine.moveStick = stickVector(from: leftOrigin ?? value.startLocation, to: value.location)
+                    } else {
+                        if rightOrigin == nil { rightOrigin = value.startLocation }
+                        rightMoved = rightMoved || hypot(value.translation.width, value.translation.height) > 12
+                        engine.lookStick = stickVector(from: rightOrigin ?? value.startLocation, to: value.location)
+                    }
+                }
+                .onEnded { _ in
+                    if isLeft {
+                        let now = Date()
+                        if !leftMoved && now.timeIntervalSince(leftLastTap) < 0.32 {
+                            engine.mirageJump()
+                        }
+                        leftLastTap = now
+                        leftMoved = false
+                        leftOrigin = nil
+                        engine.moveStick = .zero
+                    } else {
+                        let now = Date()
+                        if !rightMoved && now.timeIntervalSince(rightLastTap) < 0.32 {
+                            engine.mirageShoot()
+                        }
+                        rightLastTap = now
+                        rightMoved = false
+                        rightOrigin = nil
+                        engine.lookStick = .zero
+                    }
+                }
+        )
+        .frame(width: size.width * 0.5, height: size.height)
+    }
+
+    private func stickVector(from origin: CGPoint, to point: CGPoint) -> SIMD2<Float> {
+        let dx = Float(point.x - origin.x)
+        let dy = Float(point.y - origin.y)
+        let maxR: Float = 56
+        var v = SIMD2<Float>(dx / maxR, -dy / maxR)
+        let len = simd_length(v)
+        if len > 1 { v /= len }
+        if len < 0.08 { return .zero }
+        return v
+    }
+
+    private func knobPosition(origin: CGPoint, stick: SIMD2<Float>) -> CGPoint {
+        CGPoint(x: origin.x + CGFloat(stick.x) * 40, y: origin.y - CGFloat(stick.y) * 40)
+    }
 }
 
 struct PlaySettingsSheet: View {
     @ObservedObject var engine: ARAirsoftEngine
     @ObservedObject var settings: GameSettings
-    var onPlacePortal: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var showEditor = false
 
     private let accent = Color(red: 0.35, green: 1.0, blue: 0.6)
 
-    init(engine: ARAirsoftEngine, onPlacePortal: @escaping () -> Void) {
+    init(engine: ARAirsoftEngine) {
         self.engine = engine
         self.settings = engine.settings
-        self.onPlacePortal = onPlacePortal
     }
 
     var body: some View {
@@ -291,33 +619,22 @@ struct PlaySettingsSheet: View {
             Form {
                 Section("Game Mode") {
                     Picker("Mode", selection: Binding(
-                        get: { engine.playMode },
+                        get: { engine.selectedMode },
                         set: { engine.setPlayMode($0) }
                     )) {
                         ForEach(PlayMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
                     }
-                    .pickerStyle(.segmented)
-
-                    if engine.playMode == .zombies {
-                        Picker("Enemy Type", selection: $settings.swarmTheme) {
-                            ForEach(SwarmTheme.allCases) { theme in
-                                Text(theme.title).tag(theme)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-
-                        Button("Place Portal") {
-                            onPlacePortal()
-                        }
-                        Button(engine.playMode == .zombies ? "Spawn Wave" : "Place Bot") {
+                    if engine.selectedMode.usesBot {
+                        Button(engine.botPlaced ? "Move Bot Here" : "Place Bot Here") {
                             _ = engine.placeBotAtReticle()
                             dismiss()
                         }
-                    } else {
-                        Button(engine.botPlaced ? "Move Bot Here" : "Place Bot Here") {
-                            _ = engine.placeBotAtReticle()
+                    }
+                    if engine.selectedMode == .mirage {
+                        Button("Throw Mirage") {
+                            engine.throwMirage()
                             dismiss()
                         }
                     }
@@ -334,16 +651,6 @@ struct PlaySettingsSheet: View {
                     Slider(value: $settings.botHeight,
                            in: GameSettings.minBotHeight...GameSettings.maxBotHeight)
                         .tint(accent)
-                    HStack {
-                        Text("Mob Speed")
-                        Spacer()
-                        Text(String(format: "%.1fx", Double(settings.mobSpeedMultiplier)))
-                            .font(.system(.body, design: .monospaced).weight(.semibold))
-                            .foregroundStyle(accent)
-                    }
-                    Slider(value: $settings.mobSpeedMultiplier,
-                           in: GameSettings.minMobSpeed...GameSettings.maxMobSpeed)
-                        .tint(accent)
                     Button("Open Bot Editor") { showEditor = true }
                 }
 
@@ -359,6 +666,13 @@ struct PlaySettingsSheet: View {
                     Toggle("Sound", isOn: $settings.soundOn)
                     Button("Reset / Respawn") {
                         engine.resetMatch()
+                        if engine.phase == .playing {
+                            engine.startPlaying()
+                        }
+                        dismiss()
+                    }
+                    Button("Return to Menu") {
+                        engine.openMainMenu()
                         dismiss()
                     }
                 }
