@@ -34,12 +34,17 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var meshAnchorCount = 0
     @Published private(set) var lidarAvailable = true
     @Published private(set) var roundOver = false
+    @Published private(set) var playMode: PlayMode = .botDuel
+    @Published private(set) var wave = 1
+    @Published private(set) var kills = 0
+    @Published private(set) var zombiesAlive = 0
 
     let settings = GameSettings()
     let arView: ARView
     let sound = SoundSynth()
     private(set) var ballistics: BallisticsSystem!
     let bot = TacticalBotController()
+    let zombies = ZombieSwarmController()
 
     private var updateSub: Cancellable?
     private var settingsSubs: [AnyCancellable] = []
@@ -69,6 +74,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var autoPlaceTimer: Float = 0
     private var hudSyncTimer: Float = 0
     private var elapsed: Float = 0
+    private var zombieWaveStarted = false
 
     var cameraPosition: SIMD3<Float> { GameMath.position(of: cameraTransform) }
 
@@ -81,12 +87,36 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         arView.scene.addAnchor(meshVisualRoot)
         arView.scene.addAnchor(botAnchor)
         botAnchor.addChild(bot.root)
+        arView.scene.addAnchor(zombies.root)
 
         ballistics = BallisticsSystem(arView: arView)
         ballistics.isBotEntity = { [weak self] e in self?.bot.contains(e) ?? false }
+        ballistics.isZombieEntity = { [weak self] e in self?.zombies.contains(e) ?? false }
+        ballistics.zombieSphereHit = { [weak self] a, b in
+            guard let self = self, self.playMode == .zombies else { return nil }
+            return self.zombies.sphereHit(from: a, to: b)
+        }
         ballistics.onBotHit = { [weak self] bounces in self?.handleBotHit(bounces: bounces) }
+        ballistics.onZombieHit = { [weak self] entity, bounces in self?.handleZombieHit(entity: entity, bounces: bounces) }
         ballistics.onPlayerHit = { [weak self] in self?.handlePlayerHit() }
         ballistics.onRicochet = { [weak self] p in self?.handleRicochetSound(at: p) }
+        ballistics.onPaintSplat = { [weak self] p in self?.handlePaintSplatSound(at: p) }
+
+        zombies.candidatePoints = { [weak self] in self?.floorCandidates() ?? [] }
+        zombies.surfaceBelow = { [weak self] p in self?.ballistics.surfaceBelow(p) }
+        zombies.onPlayerHit = { [weak self] in self?.handlePlayerHit() }
+        zombies.onPop = { [weak self] p, color in
+            self?.ballistics.paintBurst(at: p, color: color)
+            self?.sound.play(.zombiePop)
+            self?.kills = self?.zombies.kills ?? 0
+            self?.zombiesAlive = self?.zombies.aliveCount ?? 0
+        }
+        zombies.onWaveStart = { [weak self] w, count in
+            self?.wave = w
+            self?.zombiesAlive = count
+            self?.statusText = "Wave \(w)"
+            self?.showCallout("WAVE \(w)")
+        }
 
         bot.lineOfSight = { [weak self] a, b in self?.ballistics.hasLineOfSight(from: a, to: b) ?? true }
         bot.surfaceBelow = { [weak self] p in self?.ballistics.surfaceBelow(p) }
@@ -104,6 +134,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         settings.$difficulty.sink { [weak self] d in self?.bot.difficulty = d }.store(in: &settingsSubs)
         settings.$playstyle.sink { [weak self] p in self?.bot.playstyle = p }.store(in: &settingsSubs)
         settings.$maxBounces.sink { [weak self] b in self?.ballistics.maxBounces = max(0, min(4, b)) }.store(in: &settingsSubs)
+        settings.$playMode.sink { [weak self] m in self?.applyPlayMode(m) }.store(in: &settingsSubs)
         settings.$soundOn.sink { [weak self] s in self?.sound.enabled = s }.store(in: &settingsSubs)
         settings.$hapticsOn.sink { [weak self] h in self?.sound.hapticsEnabled = h }.store(in: &settingsSubs)
         settings.objectWillChange.sink { [weak self] _ in
@@ -387,7 +418,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             let d = GameMath.randomSpread(baseDir, halfAngle: playerWeapon.spread)
             ballistics.fire(from: muzzle, direction: d, speed: playerWeapon.muzzleSpeed, owner: .player)
         }
-        ballistics.muzzleFlash(at: muzzle + baseDir * 0.05, color: UIColor(red: 1, green: 0.9, blue: 0.6, alpha: 1))
+        ballistics.muzzleFlash(at: muzzle + baseDir * 0.05, color: Palette.playerLime)
         switch playerWeapon {
         case .pistol: sound.play(.pistolPop)
         case .smg: sound.play(.smgPop)
@@ -400,9 +431,32 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: - Bot placement
 
-    /// Raycasts the center reticle onto a real surface and drops the bot there.
+    func setPlayMode(_ mode: PlayMode) {
+        guard settings.playMode != mode else { return }
+        settings.playMode = mode
+    }
+
+    private func applyPlayMode(_ mode: PlayMode) {
+        guard playMode != mode else { return }
+        playMode = mode
+        resetMatch()
+        if mode == .zombies {
+            bot.remove()
+            botPlaced = false
+            zombies.start()
+            statusText = "Scan your room — zombies incoming"
+        } else {
+            zombies.stop()
+            statusText = "Scan your room"
+        }
+    }
+
+    /// Raycasts the center reticle onto a real surface and drops the bot or a zombie cluster there.
     @discardableResult
     func placeBotAtReticle() -> Bool {
+        if playMode == .zombies {
+            return spawnWaveAtReticle()
+        }
         let origin = cameraPosition
         let forward = GameMath.cameraForward(cameraTransform)
         var spot: SIMD3<Float>? = nil
@@ -432,8 +486,33 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         return true
     }
 
+    @discardableResult
+    func spawnWaveAtReticle() -> Bool {
+        let origin = cameraPosition
+        let forward = GameMath.cameraForward(cameraTransform)
+        var spot: SIMD3<Float>? = nil
+        if let hit = ballistics.castRay(origin: origin + forward * 0.05, direction: forward, length: 15, ignoreBot: true) {
+            spot = hit.position
+        }
+        guard var p = spot, GameMath.isFinite(p) else {
+            showCallout("AIM AT A FLOOR OR TABLE")
+            return false
+        }
+        if let below = ballistics.surfaceBelow(p + SIMD3<Float>(0, 0.02, 0), up: 0.05, depth: 2.5), p.y - below.y > 0.4 {
+            p = below
+        }
+        zombies.spawnWave(around: origin, sliderHeight: settings.botHeight, at: p)
+        zombieWaveStarted = true
+        wave = zombies.wave
+        kills = zombies.kills
+        zombiesAlive = zombies.aliveCount
+        statusText = "Wave \(wave)"
+        sound.tap()
+        return true
+    }
+
     private func autoPlaceBotIfNeeded() {
-        guard !botPlaced else { return }
+        guard playMode == .botDuel, !botPlaced else { return }
         let cam = cameraPosition
         let pts = floorCandidates()
         var best: SIMD3<Float>? = nil
@@ -481,10 +560,17 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         ballistics.clearAll()
         bot.remove()
         botPlaced = false
+        zombies.clearAll()
+        zombies.resetScores()
+        zombieWaveStarted = false
+        wave = 1
+        kills = 0
+        zombiesAlive = 0
         ammo = playerWeapon.magazineSize
         isReloading = false
-        statusText = "Scan your room"
+        statusText = playMode == .zombies ? "Scan your room — zombies incoming" : "Scan your room"
         sound.tap()
+        if playMode == .zombies { zombies.start() }
     }
 
     // MARK: - Hit handling
@@ -492,14 +578,15 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private func handleBotHit(bounces: Int) {
         guard botPlaced, !bot.isEliminated, !roundOver else { return }
         botHits += 1
-        sound.play(.hit)
-        sound.hitConfirm()
         if bounces >= 1 {
+            sound.play(.bankShot)
             hitmarker = .ricochet
             showCallout(bounces >= 2 ? "BANK SHOT! ×\(bounces)" : "RICOCHET HIT!")
         } else {
+            sound.play(.hit)
             hitmarker = .hit
         }
+        sound.hitConfirm()
         hitmarkerTimer = 0.35
         bot.applyHit()
         if botHits >= hitsToEliminate {
@@ -514,7 +601,40 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
+    private func handleZombieHit(entity: Entity, bounces: Int) {
+        guard playMode == .zombies else { return }
+        let paint = Palette.playerPaint(at: kills)
+        let popped = zombies.applyHit(to: entity, paint: paint)
+        kills = zombies.kills
+        zombiesAlive = zombies.aliveCount
+        wave = zombies.wave
+        sound.hitConfirm()
+        if bounces >= 1 {
+            hitmarker = .ricochet
+            showCallout(bounces >= 2 ? "BANK SHOT! ×\(bounces)" : "RICOCHET HIT!")
+            sound.play(.bankShot)
+        } else {
+            hitmarker = .hit
+            if !popped { sound.play(.hit) }
+        }
+        hitmarkerTimer = 0.35
+        playerScore = kills
+    }
+
     private func handlePlayerHit() {
+        if playMode == .zombies {
+            playerHits += 1
+            timeSincePlayerHit = 0
+            playerDamagePulse += 1
+            sound.play(.playerHit)
+            sound.tookHit()
+            if playerHits >= hitsToEliminate {
+                botScore += 1
+                showCallout("YOU'RE HIT")
+                playerHits = 0
+            }
+            return
+        }
         guard !roundOver else { return }
         playerHits += 1
         timeSincePlayerHit = 0
@@ -537,11 +657,17 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         sound.play(.ricochet, volume: vol)
     }
 
+    private func handlePaintSplatSound(at p: SIMD3<Float>) {
+        let d = simd_distance(p, cameraPosition)
+        let vol = GameMath.clamp(1.0 - d / 10.0, 0.12, 0.85)
+        sound.play(.paintSplat, volume: vol)
+    }
+
     private func botFired(origin: SIMD3<Float>, dir: SIMD3<Float>, weapon: WeaponKind) {
         ballistics.fire(from: origin, direction: dir, speed: weapon.muzzleSpeed, owner: .bot)
-        ballistics.muzzleFlash(at: origin, color: UIColor(red: 1, green: 0.5, blue: 0.3, alpha: 1))
+        ballistics.muzzleFlash(at: origin, color: Palette.botOrange)
         let d = simd_distance(origin, cameraPosition)
-        sound.play(.botPop, volume: GameMath.clamp(1.0 - d / 12.0, 0.2, 0.8))
+        sound.play(.botPop, volume: GameMath.clamp(1.0 - d / 12.0, 0.2, 0.7))
     }
 
     private func showCallout(_ text: String) {
@@ -572,7 +698,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         }
 
         // Auto-deploy the bot once the floor has been scanned for a few seconds.
-        if !botPlaced && elapsed > 4 {
+        if playMode == .botDuel && !botPlaced && elapsed > 4 {
             autoPlaceTimer += dt
             if autoPlaceTimer > 0.5 {
                 autoPlaceTimer = 0
@@ -580,8 +706,19 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             }
         }
 
+        if playMode == .zombies && !zombieWaveStarted && elapsed > 4 && (floorCount > 0 || meshAnchorCount > 0) {
+            autoPlaceTimer += dt
+            if autoPlaceTimer > 0.6 {
+                autoPlaceTimer = 0
+                zombies.spawnWave(around: cameraPosition, sliderHeight: settings.botHeight)
+                zombieWaveStarted = true
+                wave = zombies.wave
+                zombiesAlive = zombies.aliveCount
+            }
+        }
+
         // Round flow
-        if roundOver {
+        if playMode == .botDuel && roundOver {
             roundResetTimer -= dt
             if roundResetTimer <= 0 {
                 roundOver = false
@@ -592,8 +729,15 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             }
         }
 
-        if botPlaced && !roundOver {
+        if playMode == .botDuel && botPlaced && !roundOver {
             bot.update(dt: dt, playerPosition: cameraPosition)
+        }
+
+        if playMode == .zombies {
+            zombies.update(dt: dt, playerPosition: cameraPosition, sliderHeight: settings.botHeight)
+            if wave != zombies.wave { wave = zombies.wave }
+            if kills != zombies.kills { kills = zombies.kills }
+            if zombiesAlive != zombies.aliveCount { zombiesAlive = zombies.aliveCount }
         }
 
         let radius: Float = 0.26
@@ -629,7 +773,13 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private func syncStatus() {
         guard !roundOver else { return }
         let s: String
-        if !botPlaced {
+        if playMode == .zombies {
+            if zombiesAlive > 0 {
+                s = "Wave \(wave) · \(zombiesAlive) left"
+            } else {
+                s = meshAnchorCount > 0 || floorCount > 0 ? "Scanned — tap Spawn Wave" : "Scan your room — walk around"
+            }
+        } else if !botPlaced {
             s = meshAnchorCount > 0 || floorCount > 0 ? "Scanned — tap Place Bot" : "Scan your room — walk around"
         } else {
             s = bot.state.rawValue

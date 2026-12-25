@@ -221,6 +221,7 @@ enum MeshDisplayMode: String, CaseIterable, Identifiable, Codable {
 
 enum BotState: String {
     case idle = "Standing by"
+    case openingCoverSprint = "Sprinting to cover"
     case patrol = "Patrolling"
     case moveToCover = "Moving to cover"
     case inCover = "In cover"
@@ -232,6 +233,18 @@ enum BotState: String {
     case eliminated = "Eliminated"
 }
 
+enum PlayMode: String, CaseIterable, Identifiable, Codable {
+    case botDuel
+    case zombies
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .botDuel: return "BOT DUEL"
+        case .zombies: return "ZOMBIES"
+        }
+    }
+}
+
 /// Live-tunable match settings from the Bot Editor.
 final class GameSettings: ObservableObject {
     @Published var botHeight: Float = 1.75
@@ -239,10 +252,11 @@ final class GameSettings: ObservableObject {
     @Published var botWeapon: WeaponKind = .carbine
     @Published var playstyle: Playstyle = .balanced
     @Published var rules: MatchRules = .threeHit
-    @Published var maxBounces: Int = 3
+    @Published var maxBounces: Int = 1
     @Published var healthRegen: Bool = true
     @Published var soundOn: Bool = true
     @Published var hapticsOn: Bool = true
+    @Published var playMode: PlayMode = .botDuel
 
     static let minBotHeight: Float = 0.15
     static let maxBotHeight: Float = 1.85
@@ -314,12 +328,36 @@ enum GameMath {
 }
 
 enum Palette {
-    static let playerTracer = UIColor(red: 0.25, green: 1.0, blue: 0.55, alpha: 1)
-    static let botTracer = UIColor(red: 1.0, green: 0.18, blue: 0.15, alpha: 1)
+    static let playerLime = UIColor(red: 0.55, green: 1.0, blue: 0.12, alpha: 1)
+    static let playerCyan = UIColor(red: 0.12, green: 0.95, blue: 1.0, alpha: 1)
+    static let playerYellow = UIColor(red: 1.0, green: 0.92, blue: 0.12, alpha: 1)
+    static let playerPaints: [UIColor] = [playerLime, playerCyan, playerYellow]
+    static let botMagenta = UIColor(red: 1.0, green: 0.12, blue: 0.72, alpha: 1)
+    static let botOrange = UIColor(red: 1.0, green: 0.42, blue: 0.08, alpha: 1)
+    static let botPaints: [UIColor] = [botMagenta, botOrange]
+    static let playerTracer = playerLime
+    static let botTracer = botMagenta
     static let spark = UIColor(red: 1.0, green: 0.78, blue: 0.25, alpha: 1)
     static let gold = UIColor(red: 1.0, green: 0.82, blue: 0.2, alpha: 1)
     static let visorPatrol = UIColor(red: 0.2, green: 1.0, blue: 0.45, alpha: 1)
     static let visorAlert = UIColor(red: 1.0, green: 0.7, blue: 0.1, alpha: 1)
     static let visorFiring = UIColor(red: 1.0, green: 0.15, blue: 0.1, alpha: 1)
     static let visorHit = UIColor.white
+    static let zombieBody = UIColor(red: 0.28, green: 0.46, blue: 0.30, alpha: 1)
+    static let zombieSlate = UIColor(red: 0.32, green: 0.36, blue: 0.34, alpha: 1)
+    static let zombieEye = UIColor(red: 0.55, green: 1.0, blue: 0.18, alpha: 1)
+
+    static func playerPaint(at index: Int) -> UIColor {
+        let paints = playerPaints
+        guard !paints.isEmpty else { return playerLime }
+        let i = ((index % paints.count) + paints.count) % paints.count
+        return paints[i]
+    }
+
+    static func botPaint(at index: Int) -> UIColor {
+        let paints = botPaints
+        guard !paints.isEmpty else { return botMagenta }
+        let i = ((index % paints.count) + paints.count) % paints.count
+        return paints[i]
+    }
 }
