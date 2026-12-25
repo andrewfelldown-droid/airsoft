@@ -86,6 +86,12 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var savedMeshVisuals: [UUID: ModelEntity] = [:]
     private let savedMeshCollider = SavedRoomMeshCollider()
     private let scanCache = RoomScanCache()
+    private let scanBakerQueue = DispatchQueue(label: "com.airsoft.scanbaker", qos: .userInitiated)
+    private var dirtyScanAnchorIDs = Set<UUID>()
+    private var lastScanBakeElapsed: Float = -1
+    private var scanBakeInFlight = false
+    private var scanBakeGeneration: UInt64 = 0
+    private var pendingScanBakeCompletions: [() -> Void] = []
     private var restoredSavedMesh = false
     private var coverageDirty = true
     private var lastCoverageElapsed: Float = -1
@@ -404,8 +410,14 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         }
         phase = .scanRoom
         stopGameplay()
+        for id in meshAnchorRefs.keys {
+            dirtyScanAnchorIDs.insert(id)
+        }
+        coverageDirty = true
+        lastScanBakeElapsed = -1
         statusText = "Walk the room or hallway to map it"
         sound.tap()
+        scheduleScanBakeIfNeeded(force: true)
     }
 
     func chooseMode(_ mode: PlayMode) {
@@ -444,31 +456,38 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             do {
                 let data = try NSKeyedArchiver.archivedData(withRootObject: worldMap, requiringSecureCoding: true)
                 try data.write(to: self.worldMapURL(), options: [.atomic])
-                self.rebakeLiveScanIfNeeded()
-                let bakedFile = self.scanCache.bakedFile()
-                if bakedFile.chunks.isEmpty && self.savedMeshCollider.isEmpty {
-                    self.savedMapAvailable = true
-                    self.mapStatusText = "Saved tracking map — keep scanning for a solid mesh"
-                    self.showCallout("MAP SAVED — MESH STILL THIN")
-                } else {
-                    let toSave = bakedFile.chunks.isEmpty
-                        ? SavedRoomMeshFile(
-                            version: SavedRoomMeshStore.bakedVersion,
-                            savedAt: Date().timeIntervalSince1970,
-                            chunks: self.savedMeshCollider.chunks,
-                            rawTriangleCount: self.scanRawTriangleCount,
-                            bakedTriangleCount: self.savedMeshCollider.triangleCount,
-                            baked: true
-                        )
-                        : bakedFile
-                    try SavedRoomMeshStore.save(toSave)
-                    self.savedMeshCollider.replace(with: toSave)
-                    self.savedMapAvailable = true
-                    self.savedMeshAvailable = true
-                    self.mapStatusText = self.scanReadyToSave ? "Saved solid room scan" : "Saved map + baked mesh"
-                    self.showCallout(self.scanReadyToSave ? "GOOD SCAN SAVED" : "MAP + MESH SAVED")
+                self.captureAndBakeLiveScanIfNeeded {
+                    let bakedFile = self.scanCache.bakedFile()
+                    if bakedFile.chunks.isEmpty && self.savedMeshCollider.isEmpty {
+                        self.savedMapAvailable = true
+                        self.mapStatusText = "Saved tracking map — keep scanning for a solid mesh"
+                        self.showCallout("MAP SAVED — MESH STILL THIN")
+                    } else {
+                        let toSave = bakedFile.chunks.isEmpty
+                            ? SavedRoomMeshFile(
+                                version: SavedRoomMeshStore.bakedVersion,
+                                savedAt: Date().timeIntervalSince1970,
+                                chunks: self.savedMeshCollider.chunks,
+                                rawTriangleCount: self.scanRawTriangleCount,
+                                bakedTriangleCount: self.savedMeshCollider.triangleCount,
+                                baked: true
+                            )
+                            : bakedFile
+                        do {
+                            try SavedRoomMeshStore.save(toSave)
+                            self.savedMeshCollider.replace(with: toSave)
+                            self.savedMapAvailable = true
+                            self.savedMeshAvailable = true
+                            self.mapStatusText = self.scanReadyToSave ? "Saved solid room scan" : "Saved map + baked mesh"
+                            self.showCallout(self.scanReadyToSave ? "GOOD SCAN SAVED" : "MAP + MESH SAVED")
+                        } catch {
+                            self.mapStatusText = "Save failed"
+                            self.showCallout("SAVE FAILED")
+                            return
+                        }
+                    }
+                    self.sound.tap()
                 }
-                self.sound.tap()
             } catch {
                 self.mapStatusText = "Save failed"
                 self.showCallout("SAVE FAILED")
@@ -495,6 +514,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             meshFloorPoints.removeAll()
             meshAnchorRefs.removeAll()
             scanCache.clear()
+            invalidateScanBake()
             resetScanWalk()
             for (_, v) in meshVisuals { v.removeFromParent() }
             meshVisuals.removeAll()
@@ -544,34 +564,21 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     private func refreshScanCoverage() {
         guard coverageDirty else { return }
+        if phase == .playing {
+            coverageDirty = false
+            return
+        }
+        if phase == .scanRoom {
+            scheduleScanBakeIfNeeded()
+            return
+        }
         if lastCoverageElapsed >= 0 && elapsed - lastCoverageElapsed < 0.35 { return }
         coverageDirty = false
         lastCoverageElapsed = elapsed
-        let mapped = mappingText == "Mapped"
-        let coverage: RoomScanCoverage
-        if !scanCache.isEmpty {
-            coverage = RoomScanBaker.coverage(
-                baked: scanCache.bakedChunkList(),
-                rawTriangles: scanCache.rawTriangleCount,
-                mappingMapped: mapped,
-                walkPathLength: scanWalkPathLength,
-                walkMin: scanWalkMin,
-                walkMax: scanWalkMax,
-                restoredComplete: false
-            )
-        } else if !savedMeshCollider.isEmpty {
-            coverage = RoomScanBaker.coverage(
-                baked: savedMeshCollider.chunks,
-                rawTriangles: savedMeshCollider.triangleCount,
-                mappingMapped: mapped,
-                walkPathLength: scanWalkPathLength,
-                walkMin: scanWalkMin,
-                walkMax: scanWalkMax,
-                restoredComplete: restoredSavedMesh
-            )
-        } else {
-            coverage = RoomScanCoverage()
-        }
+        publishCoverageAsync(restoredComplete: restoredSavedMesh && scanCache.isEmpty)
+    }
+
+    private func applyCoverage(_ coverage: RoomScanCoverage) {
         if scanTriangleCount != coverage.bakedTriangleCount { scanTriangleCount = coverage.bakedTriangleCount }
         if scanRawTriangleCount != coverage.rawTriangleCount { scanRawTriangleCount = coverage.rawTriangleCount }
         if scanBakedTriangleCount != coverage.bakedTriangleCount { scanBakedTriangleCount = coverage.bakedTriangleCount }
@@ -581,14 +588,255 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         if scanReadinessPercent != coverage.readinessPercent { scanReadinessPercent = coverage.readinessPercent }
         if scanReadyToSave != coverage.readyToSave { scanReadyToSave = coverage.readyToSave }
         if scanCoverageText != coverage.summary { scanCoverageText = coverage.summary }
-        if mirageThirdPerson, !scanCache.isEmpty {
-            savedMeshCollider.replace(with: scanCache.bakedFile())
+    }
+
+    private func publishCoverageAsync(restoredComplete: Bool) {
+        let mapped = mappingText == "Mapped"
+        let chunks: [SavedMeshChunk]
+        let rawTriangles: Int
+        if !scanCache.isEmpty {
+            chunks = scanCache.bakedChunkList()
+            rawTriangles = scanCache.rawTriangleCount
+        } else if !savedMeshCollider.isEmpty {
+            chunks = savedMeshCollider.chunks
+            rawTriangles = savedMeshCollider.triangleCount
+        } else {
+            applyCoverage(RoomScanCoverage())
+            return
+        }
+        let walkPathLength = scanWalkPathLength
+        let walkMin = scanWalkMin
+        let walkMax = scanWalkMax
+        let generation = scanBakeGeneration
+        scanBakerQueue.async { [weak self] in
+            let coverage = RoomScanBaker.coverage(
+                baked: chunks,
+                rawTriangles: rawTriangles,
+                mappingMapped: mapped,
+                walkPathLength: walkPathLength,
+                walkMin: walkMin,
+                walkMax: walkMax,
+                restoredComplete: restoredComplete
+            )
+            DispatchQueue.main.async {
+                guard let self, generation == self.scanBakeGeneration else { return }
+                self.applyCoverage(coverage)
+                self.refreshMapReady()
+            }
         }
     }
 
-    private func rebakeLiveScanIfNeeded() {
+    private func invalidateScanBake() {
+        scanBakeGeneration &+= 1
+        dirtyScanAnchorIDs.removeAll()
+        scanBakeInFlight = false
+        lastScanBakeElapsed = -1
+    }
+
+    private func scheduleScanBakeIfNeeded(force: Bool = false) {
+        guard phase == .scanRoom else { return }
+        guard !scanBakeInFlight else { return }
+        if dirtyScanAnchorIDs.isEmpty {
+            if coverageDirty {
+                coverageDirty = false
+                publishCoverageAsync(restoredComplete: false)
+            }
+            return
+        }
+        if !force, lastScanBakeElapsed >= 0, elapsed - lastScanBakeElapsed < 0.5 { return }
+        lastScanBakeElapsed = elapsed
+
+        var captured: [(chunk: SavedMeshChunk, signature: UInt64)] = []
+        captured.reserveCapacity(dirtyScanAnchorIDs.count)
+        let ids = dirtyScanAnchorIDs
+        dirtyScanAnchorIDs.removeAll()
+        for id in ids {
+            guard let anchor = meshAnchorRefs[id] else { continue }
+            let signature = RoomScanCache.signature(of: anchor)
+            if scanCache.hasFreshBake(id: id, signature: signature) { continue }
+            guard let raw = SavedRoomMeshStore.capture(anchor) else { continue }
+            captured.append((raw, signature))
+        }
+        guard !captured.isEmpty else {
+            coverageDirty = true
+            publishCoverageAsync(restoredComplete: false)
+            coverageDirty = false
+            return
+        }
+
+        scanBakeInFlight = true
+        coverageDirty = false
+        let voxel = scanCache.bakeVoxel
+        let generation = scanBakeGeneration
+        let mapped = mappingText == "Mapped"
+        let walkPathLength = scanWalkPathLength
+        let walkMin = scanWalkMin
+        let walkMax = scanWalkMax
+        scanBakerQueue.async { [weak self] in
+            var bakedPairs: [(SavedMeshChunk, SavedMeshChunk, UInt64)] = []
+            bakedPairs.reserveCapacity(captured.count)
+            for item in captured {
+                bakedPairs.append((item.chunk, RoomScanBaker.bake(item.chunk, voxel: voxel), item.signature))
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard generation == self.scanBakeGeneration else {
+                    self.scanBakeInFlight = false
+                    self.flushScanBakeCompletions()
+                    return
+                }
+                for pair in bakedPairs {
+                    self.scanCache.store(raw: pair.0, baked: pair.1, signature: pair.2)
+                }
+                self.finishScanBake(generation: generation, mapped: mapped, walkPathLength: walkPathLength, walkMin: walkMin, walkMax: walkMax)
+            }
+        }
+    }
+
+    private func finishScanBake(
+        generation: UInt64,
+        mapped: Bool,
+        walkPathLength: Float,
+        walkMin: SIMD3<Float>?,
+        walkMax: SIMD3<Float>?
+    ) {
+        if let nextVoxel = scanCache.nextBakeVoxelIfOverBudget() {
+            let raws = scanCache.rawChunkList()
+            scanBakerQueue.async { [weak self] in
+                var rebaked: [UUID: SavedMeshChunk] = [:]
+                rebaked.reserveCapacity(raws.count)
+                for raw in raws {
+                    rebaked[raw.identifier] = RoomScanBaker.bake(raw, voxel: nextVoxel)
+                }
+                let bakedList = Array(rebaked.values)
+                let rawTriangles = raws.reduce(0) { $0 + $1.triangleCount }
+                let coverage = RoomScanBaker.coverage(
+                    baked: bakedList,
+                    rawTriangles: rawTriangles,
+                    mappingMapped: mapped,
+                    walkPathLength: walkPathLength,
+                    walkMin: walkMin,
+                    walkMax: walkMax,
+                    restoredComplete: false
+                )
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    guard generation == self.scanBakeGeneration else {
+                        self.scanBakeInFlight = false
+                        self.flushScanBakeCompletions()
+                        return
+                    }
+                    self.scanCache.applyBakeVoxel(nextVoxel)
+                    for (_, baked) in rebaked {
+                        self.scanCache.replaceBaked(baked)
+                    }
+                    self.applyCoverage(coverage)
+                    self.scanBakeInFlight = false
+                    self.flushScanBakeCompletions()
+                    if self.phase == .scanRoom {
+                        self.refreshMapReady()
+                        self.scheduleScanBakeIfNeeded()
+                    }
+                }
+            }
+            return
+        }
+
+        let chunks = scanCache.bakedChunkList()
+        let rawTriangles = scanCache.rawTriangleCount
+        scanBakerQueue.async { [weak self] in
+            let coverage = RoomScanBaker.coverage(
+                baked: chunks,
+                rawTriangles: rawTriangles,
+                mappingMapped: mapped,
+                walkPathLength: walkPathLength,
+                walkMin: walkMin,
+                walkMax: walkMax,
+                restoredComplete: false
+            )
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard generation == self.scanBakeGeneration else {
+                    self.scanBakeInFlight = false
+                    self.flushScanBakeCompletions()
+                    return
+                }
+                self.applyCoverage(coverage)
+                self.scanBakeInFlight = false
+                self.flushScanBakeCompletions()
+                if self.phase == .scanRoom {
+                    self.refreshMapReady()
+                    self.scheduleScanBakeIfNeeded()
+                }
+            }
+        }
+    }
+
+    private func flushScanBakeCompletions() {
+        let pending = pendingScanBakeCompletions
+        pendingScanBakeCompletions.removeAll()
+        for completion in pending {
+            completion()
+        }
+    }
+
+    private func captureAndBakeLiveScanIfNeeded(completion: @escaping () -> Void) {
+        if scanBakeInFlight {
+            pendingScanBakeCompletions.append { [weak self] in
+                self?.captureAndBakeLiveScanIfNeeded(completion: completion)
+            }
+            return
+        }
+        if !scanCache.isEmpty && dirtyScanAnchorIDs.isEmpty {
+            completion()
+            return
+        }
+        var captured: [(chunk: SavedMeshChunk, signature: UInt64)] = []
+        captured.reserveCapacity(meshAnchorRefs.count)
         for (_, anchor) in meshAnchorRefs {
-            scanCache.ingest(anchor)
+            let signature = RoomScanCache.signature(of: anchor)
+            guard let raw = SavedRoomMeshStore.capture(anchor) else { continue }
+            captured.append((raw, signature))
+        }
+        dirtyScanAnchorIDs.removeAll()
+        guard !captured.isEmpty else {
+            completion()
+            return
+        }
+        let voxel = scanCache.bakeVoxel
+        let generation = scanBakeGeneration
+        scanBakeInFlight = true
+        scanBakerQueue.async { [weak self] in
+            var rawMap: [UUID: SavedMeshChunk] = [:]
+            var bakedMap: [UUID: SavedMeshChunk] = [:]
+            var signatures: [UUID: UInt64] = [:]
+            rawMap.reserveCapacity(captured.count)
+            bakedMap.reserveCapacity(captured.count)
+            var bakeVoxel = voxel
+            for item in captured {
+                rawMap[item.chunk.identifier] = item.chunk
+                bakedMap[item.chunk.identifier] = RoomScanBaker.bake(item.chunk, voxel: bakeVoxel)
+                signatures[item.chunk.identifier] = item.signature
+            }
+            var bakedTriangles = bakedMap.values.reduce(0) { $0 + $1.triangleCount }
+            while bakedTriangles > RoomScanCache.targetMaxTriangles {
+                let next = min(0.09, bakeVoxel + 0.012)
+                guard next > bakeVoxel + 0.001 else { break }
+                bakeVoxel = next
+                for (id, raw) in rawMap {
+                    bakedMap[id] = RoomScanBaker.bake(raw, voxel: bakeVoxel)
+                }
+                bakedTriangles = bakedMap.values.reduce(0) { $0 + $1.triangleCount }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if generation == self.scanBakeGeneration {
+                    self.scanCache.replaceContents(raw: rawMap, baked: bakedMap, signatures: signatures, voxel: bakeVoxel)
+                }
+                self.scanBakeInFlight = false
+                completion()
+                self.flushScanBakeCompletions()
+            }
         }
     }
 
@@ -600,7 +848,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func noteScanWalkSample() {
-        guard !mirageThirdPerson else { return }
+        guard phase == .scanRoom, !mirageThirdPerson else { return }
         let p = cameraPosition
         guard GameMath.isFinite(p) else { return }
         if let last = lastScanWalkSample {
@@ -643,7 +891,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             mirageRoomSignature = -1
             coverageDirty = true
             lastCoverageElapsed = -1
-            refreshScanCoverage()
+            publishCoverageAsync(restoredComplete: restoredSavedMesh)
         } catch {
             savedMeshAvailable = false
             restoredSavedMesh = false
@@ -768,7 +1016,10 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         cameraTransform = frame.camera.transform
-        noteScanWalkSample()
+        if phase == .scanRoom {
+            noteScanWalkSample()
+            scheduleScanBakeIfNeeded()
+        }
         let previousMapping = mappingText
         switch frame.worldMappingStatus {
         case .notAvailable: mappingText = "Not mapped"
@@ -777,7 +1028,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         case .mapped: mappingText = "Mapped"
         @unknown default: mappingText = "Mapping"
         }
-        if mappingText != previousMapping { coverageDirty = true }
+        if mappingText != previousMapping, phase == .scanRoom { coverageDirty = true }
 
         let text: String
         switch frame.camera.trackingState {
@@ -811,12 +1062,15 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             planePoints.removeValue(forKey: a.identifier)
             meshFloorPoints.removeValue(forKey: a.identifier)
             meshAnchorRefs.removeValue(forKey: a.identifier)
-            scanCache.remove(id: a.identifier)
+            dirtyScanAnchorIDs.remove(a.identifier)
+            if phase == .scanRoom {
+                scanCache.remove(id: a.identifier)
+            }
             if let v = meshVisuals.removeValue(forKey: a.identifier) { v.removeFromParent() }
         }
         floorCount = planePoints.count
         meshAnchorCount = meshAnchorRefs.count
-        coverageDirty = true
+        if phase == .scanRoom { coverageDirty = true }
         refreshMapReady()
     }
 
@@ -851,14 +1105,20 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             } else if let mesh = a as? ARMeshAnchor {
                 meshAnchorRefs[mesh.identifier] = mesh
                 meshFloorPoints[mesh.identifier] = sampleMeshFloor(mesh)
-                scanCache.ingest(mesh)
-                if meshMode == .subtle || restoredSavedMesh { rebuildMeshVisual(mesh) }
-                if mirageThirdPerson { mirageRoomSignature = -1 }
+                if phase == .scanRoom {
+                    dirtyScanAnchorIDs.insert(mesh.identifier)
+                }
+                if !mirageThirdPerson && (meshMode == .subtle || restoredSavedMesh) {
+                    rebuildMeshVisual(mesh)
+                }
             }
         }
         floorCount = planePoints.count
         meshAnchorCount = meshAnchorRefs.count
-        coverageDirty = true
+        if phase == .scanRoom {
+            coverageDirty = true
+            scheduleScanBakeIfNeeded()
+        }
         refreshMapReady()
     }
 
@@ -1537,7 +1797,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             refreshMapReady()
             mirage.invertRightStick = settings.invertRightStick
             applyFieldOfView(settings.fieldOfView)
-            ducks.applyTuning(scale: settings.duckScale, fov: settings.fieldOfView)
+            if playMode == .duckHunt {
+                ducks.applyTuning(scale: settings.duckScale, fov: settings.fieldOfView)
+            }
             if mirageThirdPerson {
                 if mirageCamera.parent == nil || arView.cameraMode != .nonAR {
                     enterMirageThirdPerson()
@@ -1699,9 +1961,10 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         mirageGrenadeInFlight = false
         mirageGrenade?.removeFromParent()
         mirageGrenade = nil
+        guard GameMath.isFinite(p) else { return }
         placeMirageMarker(at: p)
         mirage.setHeight(GameSettings.mirageHeight)
-        let face = cameraPosition
+        let face = GameMath.isFinite(cameraPosition) ? cameraPosition : p + SIMD3<Float>(0, 0, -1)
         mirage.spawn(at: p + SIMD3<Float>(0, 0.004, 0), facing: face)
         mirageActive = true
         enterMirageThirdPerson()
@@ -1804,21 +2067,35 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private func enterMirageThirdPerson() {
         mirageThirdPerson = true
         attachMirageCameraRig()
-        mirageCamPosition = suggestedMirageCameraPosition()
+        let suggested = suggestedMirageCameraPosition()
+        mirageCamPosition = GameMath.isFinite(suggested) ? suggested : mirage.position + SIMD3<Float>(0, 0.18, 0.22)
         updateMirageCamera(dt: 1)
         arView.environment.background = .color(Self.mirageBackdrop)
         arView.cameraMode = .nonAR
         if !restoredSavedMesh && loadedWorldMap != nil && SavedRoomMeshStore.exists() {
             restoreSavedRoomMesh()
         }
-        if !scanCache.isEmpty {
-            savedMeshCollider.replace(with: scanCache.bakedFile())
+        ensureMirageRoomMesh {
+            guard self.mirageThirdPerson else { return }
+            if !self.scanCache.isEmpty {
+                self.savedMeshCollider.replace(with: self.scanCache.bakedFile())
+            }
+            self.applyMeshMode()
+            self.rebuildMirageRoomLookIfNeeded(force: true)
         }
-        applyMeshMode()
-        rebuildMirageRoomLookIfNeeded(force: true)
         if sessionPaused && wantsSessionRunning {
             runSession(reset: false, worldMap: loadedWorldMap)
         }
+    }
+
+    /// Use the in-memory scan or saved mesh when present. Capture live LiDAR once if Mirage
+    /// starts with an empty room so the 3rd-person look still has geometry.
+    private func ensureMirageRoomMesh(completion: @escaping () -> Void) {
+        if !scanCache.isEmpty || !savedMeshCollider.isEmpty {
+            completion()
+            return
+        }
+        captureAndBakeLiveScanIfNeeded(completion: completion)
     }
 
     private func exitMirageThirdPerson() {
@@ -1836,29 +2113,43 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func suggestedMirageCameraPosition() -> SIMD3<Float> {
-        let back = -mirage.cameraForwardFlat
-        let right = mirage.cameraRightFlat
-        let height = mirage.height
-        var cam = mirage.position + SIMD3<Float>(0, height * 1.05, 0) + back * (height * 1.85) + right * (height * 0.32)
-        let from = mirage.lookTarget
+        let back = GameMath.safeNormalize(-mirage.cameraForwardFlat, fallback: SIMD3<Float>(0, 0, 1))
+        let right = GameMath.safeNormalize(mirage.cameraRightFlat, fallback: SIMD3<Float>(1, 0, 0))
+        let height = mirage.height.isFinite ? mirage.height : GameSettings.mirageHeight
+        let origin = GameMath.isFinite(mirage.position) ? mirage.position : SIMD3<Float>(0, 0.12, 0)
+        var cam = origin + SIMD3<Float>(0, height * 1.05, 0) + back * (height * 1.85) + right * (height * 0.32)
+        let from = GameMath.isFinite(mirage.lookTarget) ? mirage.lookTarget : origin + SIMD3<Float>(0, height * 0.78, 0)
         let delta = cam - from
         let dist = simd_length(delta)
-        if dist > 0.02 {
+        if dist.isFinite, dist > 0.02 {
             let dir = delta / dist
-            if let hit = nearestWorldHitFallback(origin: from, direction: dir, length: dist) {
+            if GameMath.isFinite(dir), let hit = nearestWorldHitFallback(origin: from, direction: dir, length: dist) {
                 let hitDistance = simd_distance(from, hit)
-                cam = from + dir * max(0.05, hitDistance * 0.82)
+                if hitDistance.isFinite {
+                    cam = from + dir * max(0.05, hitDistance * 0.82)
+                }
             }
         }
-        return cam
+        return GameMath.isFinite(cam) ? cam : origin + SIMD3<Float>(0, 0.18, 0.22)
     }
 
     private func updateMirageCamera(dt: Float) {
         guard mirageThirdPerson, mirage.isActive else { return }
         let desired = suggestedMirageCameraPosition()
+        guard GameMath.isFinite(desired) else { return }
+        if !GameMath.isFinite(mirageCamPosition) {
+            mirageCamPosition = desired
+        }
         let t = min(1, max(0.08, dt * 10))
         mirageCamPosition += (desired - mirageCamPosition) * t
-        let look = mirage.lookTarget + mirage.aimDirection * 0.22 + SIMD3<Float>(0, 0.03, 0)
+        var look = mirage.lookTarget + mirage.aimDirection * 0.22 + SIMD3<Float>(0, 0.03, 0)
+        if !GameMath.isFinite(look) {
+            look = mirage.position + SIMD3<Float>(0, 0.12, 0)
+        }
+        guard GameMath.isFinite(mirageCamPosition), GameMath.isFinite(look) else { return }
+        if simd_distance(look, mirageCamPosition) < 0.02 {
+            mirageCamPosition += SIMD3<Float>(0, 0.04, 0.08)
+        }
         applyFieldOfView(settings.fieldOfView)
         mirageCamera.look(at: look, from: mirageCamPosition, relativeTo: nil)
         if abs(mirage.cameraRoll) > 0.002 {

@@ -99,8 +99,11 @@ final class DuckHuntController {
     }
 
     func applyTuning(scale: Float, fov: Float) {
-        duckScale = GameMath.clamp(scale, GameSettings.minDuckScale, GameSettings.maxDuckScale)
-        fieldOfView = GameMath.clamp(fov, GameSettings.minFOV, GameSettings.maxFOV)
+        let nextScale = GameMath.clamp(scale, GameSettings.minDuckScale, GameSettings.maxDuckScale)
+        let nextFOV = GameMath.clamp(fov, GameSettings.minFOV, GameSettings.maxFOV)
+        guard nextScale != duckScale || nextFOV != fieldOfView else { return }
+        duckScale = nextScale
+        fieldOfView = nextFOV
         refreshLiveDuckScales()
     }
 

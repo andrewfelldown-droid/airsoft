@@ -35,7 +35,7 @@ final class RoomScanCache {
     private(set) var rawChunks: [UUID: SavedMeshChunk] = [:]
     private(set) var bakedChunks: [UUID: SavedMeshChunk] = [:]
     private var signatures: [UUID: UInt64] = [:]
-    private var bakeVoxel: Float = RoomScanCache.weldVoxel
+    private(set) var bakeVoxel: Float = RoomScanCache.weldVoxel
 
     var rawTriangleCount: Int { rawChunks.values.reduce(0) { $0 + $1.triangleCount } }
     var bakedTriangleCount: Int { bakedChunks.values.reduce(0) { $0 + $1.triangleCount } }
@@ -54,24 +54,62 @@ final class RoomScanCache {
         signatures.removeValue(forKey: id)
     }
 
+    func hasFreshBake(id: UUID, signature: UInt64) -> Bool {
+        signatures[id] == signature && bakedChunks[id] != nil
+    }
+
+    func store(raw chunk: SavedMeshChunk, baked: SavedMeshChunk, signature: UInt64) {
+        rawChunks[chunk.identifier] = chunk
+        bakedChunks[chunk.identifier] = baked
+        signatures[chunk.identifier] = signature
+    }
+
+    func replaceBaked(_ baked: SavedMeshChunk) {
+        bakedChunks[baked.identifier] = baked
+    }
+
+    func replaceContents(
+        raw: [UUID: SavedMeshChunk],
+        baked: [UUID: SavedMeshChunk],
+        signatures: [UUID: UInt64],
+        voxel: Float
+    ) {
+        rawChunks = raw
+        bakedChunks = baked
+        self.signatures = signatures
+        bakeVoxel = voxel
+    }
+
+    func rawChunkList() -> [SavedMeshChunk] {
+        Array(rawChunks.values)
+    }
+
+    func nextBakeVoxelIfOverBudget() -> Float? {
+        guard bakedTriangleCount > Self.targetMaxTriangles else { return nil }
+        let next = min(0.09, bakeVoxel + 0.012)
+        guard next > bakeVoxel + 0.001 else { return nil }
+        return next
+    }
+
+    func applyBakeVoxel(_ voxel: Float) {
+        bakeVoxel = voxel
+    }
+
     @discardableResult
     func ingest(_ anchor: ARMeshAnchor) -> Bool {
         let signature = Self.signature(of: anchor)
-        if signatures[anchor.identifier] == signature, bakedChunks[anchor.identifier] != nil {
+        if hasFreshBake(id: anchor.identifier, signature: signature) {
             return false
         }
         guard let raw = SavedRoomMeshStore.capture(anchor) else { return false }
-        rawChunks[anchor.identifier] = raw
-        bakedChunks[anchor.identifier] = RoomScanBaker.bake(raw, voxel: bakeVoxel)
-        signatures[anchor.identifier] = signature
+        store(raw: raw, baked: RoomScanBaker.bake(raw, voxel: bakeVoxel), signature: signature)
         tightenBudgetIfNeeded()
         return true
     }
 
     func ingest(raw chunk: SavedMeshChunk) {
-        rawChunks[chunk.identifier] = chunk
-        bakedChunks[chunk.identifier] = RoomScanBaker.bake(chunk, voxel: bakeVoxel)
-        signatures[chunk.identifier] = UInt64(chunk.triangleCount) &+ UInt64(chunk.vertexCount) &* 17
+        let signature = UInt64(chunk.triangleCount) &+ UInt64(chunk.vertexCount) &* 17
+        store(raw: chunk, baked: RoomScanBaker.bake(chunk, voxel: bakeVoxel), signature: signature)
         tightenBudgetIfNeeded()
     }
 
@@ -101,7 +139,7 @@ final class RoomScanCache {
         }
     }
 
-    private static func signature(of anchor: ARMeshAnchor) -> UInt64 {
+    static func signature(of anchor: ARMeshAnchor) -> UInt64 {
         let geo = anchor.geometry
         var hash = UInt64(geo.vertices.count) &* 1_000_003
         hash ^= UInt64(geo.faces.count) &* 9_176
