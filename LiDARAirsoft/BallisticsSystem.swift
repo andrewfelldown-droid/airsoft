@@ -18,6 +18,7 @@ struct BB {
     var alive: Bool
     var color: UIColor
     var isArrow: Bool
+    var isSlingshot: Bool
     var damage: Int
     var gravity: Float
     var hopUp: Float
@@ -50,6 +51,7 @@ final class BallisticsSystem {
     var onPaintSplat: ((SIMD3<Float>) -> Void)?
     var onArrowThud: ((SIMD3<Float>) -> Void)?
     var zombieSphereHit: ((SIMD3<Float>, SIMD3<Float>) -> Entity?)?
+    var gnomeHeadHit: ((SIMD3<Float>, SIMD3<Float>) -> Entity?)?
     var botHeadSphere: (() -> (center: SIMD3<Float>, radius: Float)?)?
     var botTorsoSphere: (() -> (center: SIMD3<Float>, radius: Float)?)?
 
@@ -107,17 +109,21 @@ final class BallisticsSystem {
     // MARK: - Spawning
 
     func fire(from origin: SIMD3<Float>, direction: SIMD3<Float>, speed: Float, owner: BBOwner) {
-        fireProjectile(from: origin, direction: direction, speed: speed, owner: owner, isArrow: false, draw: 1, damage: 1)
+        fireProjectile(from: origin, direction: direction, speed: speed, owner: owner, isArrow: false, isSlingshot: false, draw: 1, damage: 1)
+    }
+
+    func fireSlingshot(from origin: SIMD3<Float>, direction: SIMD3<Float>) {
+        fireProjectile(from: origin, direction: direction, speed: 9.2, owner: .bot, isArrow: false, isSlingshot: true, draw: 0.4, damage: 1)
     }
 
     func fireArrow(from origin: SIMD3<Float>, direction: SIMD3<Float>, draw: Float) {
         let d = GameMath.clamp(draw, 0, 1)
         let speed = WeaponKind.bowLaunchSpeed(draw: d)
         let damage = d >= 0.98 ? 2 : 1
-        fireProjectile(from: origin, direction: direction, speed: speed, owner: .player, isArrow: true, draw: d, damage: damage)
+        fireProjectile(from: origin, direction: direction, speed: speed, owner: .player, isArrow: true, isSlingshot: false, draw: d, damage: damage)
     }
 
-    private func fireProjectile(from origin: SIMD3<Float>, direction: SIMD3<Float>, speed: Float, owner: BBOwner, isArrow: Bool, draw: Float, damage: Int) {
+    private func fireProjectile(from origin: SIMD3<Float>, direction: SIMD3<Float>, speed: Float, owner: BBOwner, isArrow: Bool, isSlingshot: Bool, draw: Float, damage: Int) {
         guard GameMath.isFinite(origin) else { return }
         if bbs.count >= maxBBs {
             if let vis = bbs.first?.visual { vis.removeFromParent() }
@@ -132,8 +138,18 @@ final class BallisticsSystem {
             color = Palette.botPaint(at: botPaintIndex)
             botPaintIndex += 1
         }
-        let gravity = isArrow ? WeaponKind.bowGravity(draw: draw) : defaultGravity
-        let hop: Float = isArrow ? 0 : defaultHopUp
+        let gravity: Float
+        let hop: Float
+        if isArrow {
+            gravity = WeaponKind.bowGravity(draw: draw)
+            hop = 0
+        } else if isSlingshot {
+            gravity = -9.8
+            hop = 0
+        } else {
+            gravity = defaultGravity
+            hop = defaultHopUp
+        }
         var visual: Entity? = nil
         if isArrow {
             let arrow = makeArrowEntity(color: color)
@@ -142,12 +158,13 @@ final class BallisticsSystem {
             fxRoot.addChild(arrow)
             visual = arrow
         } else {
-            let head = ModelEntity(mesh: paintballMesh, materials: [UnlitMaterial(color: color)])
+            let mesh = isSlingshot ? MeshResource.generateSphere(radius: 0.016) : paintballMesh
+            let head = ModelEntity(mesh: mesh, materials: [UnlitMaterial(color: color)])
             head.position = origin
             head.name = "fx"
-            addFX(head, life: 0.07, velocity: dir * speed, shrink: false)
+            addFX(head, life: isSlingshot ? 0.12 : 0.07, velocity: dir * speed, shrink: false)
         }
-        let bb = BB(position: origin, velocity: dir * max(1, speed), bounces: 0, age: 0, owner: owner, alive: true, color: color, isArrow: isArrow, damage: damage, gravity: gravity, hopUp: hop, visual: visual)
+        let bb = BB(position: origin, velocity: dir * max(1, speed), bounces: 0, age: 0, owner: owner, alive: true, color: color, isArrow: isArrow, isSlingshot: isSlingshot, damage: damage, gravity: gravity, hopUp: hop, visual: visual)
         bbs.append(bb)
     }
 
@@ -326,6 +343,12 @@ final class BallisticsSystem {
                         bb.alive = false
                         break
                     }
+                    if let head = gnomeHeadHit?(start, end) {
+                        paintBurst(at: end, color: bb.color)
+                        onZombieHit?(head, bb.bounces, max(bb.damage, 2))
+                        bb.alive = false
+                        break
+                    }
                     if let zombie = zombieSphereHit?(start, end) {
                         paintBurst(at: end, color: bb.color)
                         onZombieHit?(zombie, bb.bounces, bb.damage)
@@ -348,6 +371,25 @@ final class BallisticsSystem {
                             break
                         }
                     } else if !hit.isZombie {
+                        if bb.isSlingshot {
+                            if bb.bounces < 1 {
+                                let n = hit.normal
+                                var reflected = bb.velocity - 2 * simd_dot(bb.velocity, n) * n
+                                reflected *= bounceKeep
+                                if GameMath.isFinite(reflected) && simd_length(reflected) >= 0.8 {
+                                    bb.bounces += 1
+                                    bb.velocity = reflected
+                                    bb.position = hit.position + n * 0.006
+                                    spawnPaintStreak(at: hit.position, normal: n, direction: reflected, color: bb.color)
+                                    onRicochet?(hit.position)
+                                    continue
+                                }
+                            }
+                            spawnSplatter(at: hit.position, normal: hit.normal, color: bb.color)
+                            onPaintSplat?(hit.position)
+                            bb.alive = false
+                            break
+                        }
                         if bb.isArrow {
                             if maxBounces > 0 && bb.bounces < 1 {
                                 let n = hit.normal

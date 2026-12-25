@@ -20,6 +20,16 @@ struct BotEditorSheet: View {
                     Slider(value: $settings.botHeight,
                            in: GameSettings.minBotHeight...GameSettings.maxBotHeight)
                         .tint(accent)
+                    HStack {
+                        Text("Mob Speed")
+                        Spacer()
+                        Text(String(format: "%.1fx", Double(settings.mobSpeedMultiplier)))
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: $settings.mobSpeedMultiplier,
+                           in: GameSettings.minMobSpeed...GameSettings.maxMobSpeed)
+                        .tint(accent)
                     HStack(spacing: 8) {
                         presetButton("Tabletop 6\"", 0.15)
                         presetButton("Mini 2ft", 0.61)

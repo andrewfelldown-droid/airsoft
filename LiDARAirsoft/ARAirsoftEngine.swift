@@ -129,7 +129,16 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         zombies.candidatePoints = { [weak self] in self?.floorCandidates() ?? [] }
         zombies.breachPoints = { [weak self] in self?.allBreachPoints() ?? [] }
         zombies.surfaceBelow = { [weak self] p in self?.ballistics.surfaceBelow(p) }
+        zombies.lineOfSight = { [weak self] a, b in self?.ballistics.hasLineOfSight(from: a, to: b) ?? false }
+        zombies.fireSlingshot = { [weak self] origin, dir in
+            self?.ballistics.fireSlingshot(from: origin, direction: dir)
+            self?.sound.play(.slingshotSnap, volume: 0.7)
+        }
         zombies.onPlayerHit = { [weak self] in self?.handlePlayerHit() }
+        ballistics.gnomeHeadHit = { [weak self] a, b in
+            guard let self = self, self.playMode == .zombies else { return nil }
+            return self.zombies.gnomeHeadHit(from: a, to: b)
+        }
         zombies.onPop = { [weak self] p, color, brute in
             self?.ballistics.paintBurst(at: p, color: color)
             if brute { self?.ballistics.paintBurst(at: p + SIMD3<Float>(0, 0.08, 0), color: color) }
@@ -167,6 +176,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         settings.$swarmTheme.sink { [weak self] t in
             self?.swarmTheme = t
             self?.zombies.theme = t
+        }.store(in: &settingsSubs)
+        settings.$mobSpeedMultiplier.sink { [weak self] m in
+            self?.zombies.mobSpeedMultiplier = GameMath.clamp(m, GameSettings.minMobSpeed, GameSettings.maxMobSpeed)
         }.store(in: &settingsSubs)
         settings.$soundOn.sink { [weak self] s in self?.sound.enabled = s }.store(in: &settingsSubs)
         settings.$hapticsOn.sink { [weak self] h in self?.sound.hapticsEnabled = h }.store(in: &settingsSubs)
@@ -549,6 +561,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             ballistics.fire(from: shot.muzzle, direction: d, speed: playerWeapon.muzzleSpeed, owner: .player)
         }
         ballistics.muzzleFlash(at: shot.muzzle + shot.dir * 0.05, color: Palette.playerLime)
+        if playMode == .zombies { zombies.notePlayerShot(near: cameraPosition) }
         switch playerWeapon {
         case .pistol: sound.play(.pistolPop)
         case .smg: sound.play(.smgPop)
@@ -573,6 +586,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         ammo -= 1
         let shot = aimShot()
         ballistics.fireArrow(from: shot.muzzle, direction: shot.dir, draw: draw)
+        if playMode == .zombies { zombies.notePlayerShot(near: cameraPosition) }
         sound.play(.bowTwang)
         sound.recoil(.bow)
         if ammo <= 0 { reload() }
@@ -819,7 +833,12 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         zombiesAlive = zombies.aliveCount
         wave = zombies.wave
         sound.hitConfirm()
-        if bounces >= 1 {
+        let headshot = entity.name == "gnome-head" || entity.parent?.name == "gnome-head"
+        if headshot {
+            hitmarker = .hit
+            showCallout("HEADSHOT!")
+            sound.play(.headshot)
+        } else if bounces >= 1 {
             hitmarker = .ricochet
             showCallout(bounces >= 2 ? "BANK SHOT! ×\(bounces)" : "RICOCHET HIT!")
             sound.play(.bankShot)

@@ -19,6 +19,7 @@ enum GameSound {
     case bowTwang
     case arrowThud
     case headshot
+    case slingshotSnap
 }
 
 /// Procedurally synthesized warm, ear-friendly paintball sounds (no audio files needed).
@@ -226,5 +227,13 @@ final class SoundSynth {
         }
 
         buffers[.headshot] = marimba(duration: 0.32, freqs: [659.25, 783.99, 987.77], gain: 0.48)
+
+        buffers[.slingshotSnap] = makeBuffer(0.20) { t in
+            let env = self.softEnv(t, attack: 0.004, decay: 16.0)
+            let twang = self.sine(220.0 - 50.0 * min(1.0, t / 0.18), t) * 0.48
+            let zip = self.sine(310.0 - 80.0 * min(1.0, t / 0.16), t) * 0.16
+            let wood = self.triangle(110.0, t) * 0.14
+            return Float((twang + zip + wood) * env * 0.42)
+        }
     }
 }
