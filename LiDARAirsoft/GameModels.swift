@@ -351,6 +351,7 @@ final class GameSettings: ObservableObject {
     @Published var playMode: PlayMode = .soldier
     @Published var mirageCooldown: Float = 8
     @Published var mirageDuration: Float = 20
+    @Published var invertRightStick: Bool = false
 
     static let minBotHeight: Float = 0.15
     static let maxBotHeight: Float = 1.85
