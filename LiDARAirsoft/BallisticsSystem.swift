@@ -17,6 +17,11 @@ struct BB {
     var owner: BBOwner
     var alive: Bool
     var color: UIColor
+    var isArrow: Bool
+    var damage: Int
+    var gravity: Float
+    var hopUp: Float
+    var visual: Entity?
 }
 
 struct WorldHit {
@@ -33,21 +38,20 @@ final class BallisticsSystem {
     unowned let arView: ARView
     let fxRoot = AnchorEntity(world: SIMD3<Float>(repeating: 0))
     let splatRoot = AnchorEntity(world: SIMD3<Float>(repeating: 0))
+    let arrowRoot = AnchorEntity(world: SIMD3<Float>(repeating: 0))
 
     var maxBounces: Int = 1
-    /// Returns true if the entity (or an ancestor) is part of the bot.
     var isBotEntity: ((Entity) -> Bool)?
     var isZombieEntity: ((Entity) -> Bool)?
-    /// Bot hit callback: (bounces before hit).
-    var onBotHit: ((Int) -> Void)?
-    /// Zombie hit callback: (entity, bounces before hit).
-    var onZombieHit: ((Entity, Int) -> Void)?
-    /// Player hit callback.
+    var onBotHit: ((Int, Bool) -> Void)?
+    var onZombieHit: ((Entity, Int, Int) -> Void)?
     var onPlayerHit: (() -> Void)?
     var onRicochet: ((SIMD3<Float>) -> Void)?
     var onPaintSplat: ((SIMD3<Float>) -> Void)?
-    /// Extra zombie sphere tests when a paintball segment is near a mini zombie.
+    var onArrowThud: ((SIMD3<Float>) -> Void)?
     var zombieSphereHit: ((SIMD3<Float>, SIMD3<Float>) -> Entity?)?
+    var botHeadSphere: (() -> (center: SIMD3<Float>, radius: Float)?)?
+    var botTorsoSphere: (() -> (center: SIMD3<Float>, radius: Float)?)?
 
     private var bbs: [BB] = []
     private struct FX {
@@ -59,14 +63,16 @@ final class BallisticsSystem {
     }
     private var fx: [FX] = []
     private var splatters: [Entity] = []
+    private var stuckArrows: [Entity] = []
     private let maxFX = 140
     private let maxBBs = 80
     private let maxSplatters = 80
+    private let maxStuckArrows = 20
     private var playerPaintIndex = 0
     private var botPaintIndex = 0
 
-    private let gravity: Float = -6.2
-    private let hopUp: Float = 2.2
+    private let defaultGravity: Float = -6.2
+    private let defaultHopUp: Float = 2.2
     private let bounceKeep: Float = 0.72
     private let maxLife: Float = 3.0
 
@@ -76,11 +82,14 @@ final class BallisticsSystem {
     private let paintballMesh = MeshResource.generateSphere(radius: 0.014)
     private let discMesh = MeshResource.generatePlane(width: 0.11, depth: 0.09)
     private let dropletMesh = MeshResource.generateSphere(radius: 0.012)
+    private let arrowShaftMesh = MeshResource.generateBox(size: SIMD3<Float>(0.008, 0.42, 0.008))
+    private let arrowFletchMesh = MeshResource.generateBox(size: SIMD3<Float>(0.028, 0.05, 0.004))
 
     init(arView: ARView) {
         self.arView = arView
         arView.scene.addAnchor(fxRoot)
         arView.scene.addAnchor(splatRoot)
+        arView.scene.addAnchor(arrowRoot)
     }
 
     var activeBBCount: Int { bbs.count }
@@ -91,13 +100,29 @@ final class BallisticsSystem {
         fx.removeAll()
         for s in splatters { s.removeFromParent() }
         splatters.removeAll()
+        for a in stuckArrows { a.removeFromParent() }
+        stuckArrows.removeAll()
     }
 
     // MARK: - Spawning
 
     func fire(from origin: SIMD3<Float>, direction: SIMD3<Float>, speed: Float, owner: BBOwner) {
+        fireProjectile(from: origin, direction: direction, speed: speed, owner: owner, isArrow: false, draw: 1, damage: 1)
+    }
+
+    func fireArrow(from origin: SIMD3<Float>, direction: SIMD3<Float>, draw: Float) {
+        let d = GameMath.clamp(draw, 0, 1)
+        let speed = WeaponKind.bowLaunchSpeed(draw: d)
+        let damage = d >= 0.98 ? 2 : 1
+        fireProjectile(from: origin, direction: direction, speed: speed, owner: .player, isArrow: true, draw: d, damage: damage)
+    }
+
+    private func fireProjectile(from origin: SIMD3<Float>, direction: SIMD3<Float>, speed: Float, owner: BBOwner, isArrow: Bool, draw: Float, damage: Int) {
         guard GameMath.isFinite(origin) else { return }
-        if bbs.count >= maxBBs { bbs.removeFirst() }
+        if bbs.count >= maxBBs {
+            if let vis = bbs.first?.visual { vis.removeFromParent() }
+            bbs.removeFirst()
+        }
         let dir = GameMath.safeNormalize(direction)
         let color: UIColor
         if owner == .player {
@@ -107,12 +132,23 @@ final class BallisticsSystem {
             color = Palette.botPaint(at: botPaintIndex)
             botPaintIndex += 1
         }
-        let bb = BB(position: origin, velocity: dir * max(1, speed), bounces: 0, age: 0, owner: owner, alive: true, color: color)
+        let gravity = isArrow ? WeaponKind.bowGravity(draw: draw) : defaultGravity
+        let hop: Float = isArrow ? 0 : defaultHopUp
+        var visual: Entity? = nil
+        if isArrow {
+            let arrow = makeArrowEntity(color: color)
+            arrow.position = origin
+            arrow.orientation = GameMath.orientationAlongY(dir)
+            fxRoot.addChild(arrow)
+            visual = arrow
+        } else {
+            let head = ModelEntity(mesh: paintballMesh, materials: [UnlitMaterial(color: color)])
+            head.position = origin
+            head.name = "fx"
+            addFX(head, life: 0.07, velocity: dir * speed, shrink: false)
+        }
+        let bb = BB(position: origin, velocity: dir * max(1, speed), bounces: 0, age: 0, owner: owner, alive: true, color: color, isArrow: isArrow, damage: damage, gravity: gravity, hopUp: hop, visual: visual)
         bbs.append(bb)
-        let head = ModelEntity(mesh: paintballMesh, materials: [UnlitMaterial(color: color)])
-        head.position = origin
-        head.name = "fx"
-        addFX(head, life: 0.07, velocity: dir * speed, shrink: false)
     }
 
     func muzzleFlash(at p: SIMD3<Float>, color: UIColor) {
@@ -134,7 +170,6 @@ final class BallisticsSystem {
 
     // MARK: - Raycasts
 
-    /// Nearest world/bot/zombie hit along a ray. Skips effect entities and splatters.
     func castRay(origin: SIMD3<Float>, direction: SIMD3<Float>, length: Float, ignoreBot: Bool = false) -> WorldHit? {
         guard GameMath.isFinite(origin), length > 0 else { return nil }
         let dir = GameMath.safeNormalize(direction)
@@ -142,7 +177,7 @@ final class BallisticsSystem {
                                         query: .all, mask: .all, relativeTo: nil)
         var best: WorldHit? = nil
         for h in hits {
-            if h.entity.name == "fx" || h.entity.name == "splatter" { continue }
+            if isEffectEntity(h.entity) { continue }
             let bot = isBotEntity?(h.entity) ?? false
             let zombie = isZombieEntity?(h.entity) ?? false
             if bot && ignoreBot { continue }
@@ -162,7 +197,28 @@ final class BallisticsSystem {
         return best
     }
 
-    /// True if nothing solid is between the two points (bot/zombies ignored).
+    /// Nearest LiDAR / scene hit, ignoring bots, zombies, and effects.
+    func nearestWorldHit(origin: SIMD3<Float>, direction: SIMD3<Float>, length: Float) -> WorldHit? {
+        guard GameMath.isFinite(origin), length > 0 else { return nil }
+        let dir = GameMath.safeNormalize(direction)
+        let hits = arView.scene.raycast(origin: origin, direction: dir, length: length,
+                                        query: .nearest, mask: .all, relativeTo: nil)
+        for h in hits {
+            if isEffectEntity(h.entity) { continue }
+            if isBotEntity?(h.entity) == true { continue }
+            if isZombieEntity?(h.entity) == true { continue }
+            var n = h.normal
+            if !GameMath.isFinite(n) || simd_length(n) < 1e-4 {
+                n = -dir
+            } else {
+                n = simd_normalize(n)
+            }
+            if simd_dot(n, dir) > 0 { n = -n }
+            return WorldHit(position: h.position, normal: n, distance: h.distance, isBot: false, isZombie: false, entity: h.entity)
+        }
+        return castRay(origin: origin, direction: dir, length: length, ignoreBot: true)
+    }
+
     func hasLineOfSight(from a: SIMD3<Float>, to b: SIMD3<Float>) -> Bool {
         let delta = b - a
         let dist = simd_length(delta)
@@ -172,16 +228,15 @@ final class BallisticsSystem {
         let start = a + dir * 0.03
         let len = dist - 0.06
         if len <= 0 { return true }
-        if let hit = castRay(origin: start, direction: dir, length: len, ignoreBot: true) {
+        if let hit = nearestWorldHit(origin: start, direction: dir, length: len) {
             return hit.distance >= len - 0.02
         }
         return true
     }
 
-    /// Downward cast to find the surface under a point.
     func surfaceBelow(_ p: SIMD3<Float>, up: Float = 0.6, depth: Float = 3.0) -> SIMD3<Float>? {
         let origin = p + SIMD3<Float>(0, up, 0)
-        if let hit = castRay(origin: origin, direction: SIMD3<Float>(0, -1, 0), length: up + depth, ignoreBot: true) {
+        if let hit = nearestWorldHit(origin: origin, direction: SIMD3<Float>(0, -1, 0), length: up + depth) {
             return hit.position
         }
         return nil
@@ -197,7 +252,13 @@ final class BallisticsSystem {
             if !bbs[i].alive { continue }
             stepBB(index: i, dt: dt, cameraPosition: cameraPosition, playerHitRadius: playerHitRadius)
         }
-        bbs.removeAll { !$0.alive }
+        bbs.removeAll { bb in
+            if !bb.alive {
+                bb.visual?.removeFromParent()
+                return true
+            }
+            return false
+        }
 
         for i in fx.indices {
             fx[i].life -= dt
@@ -242,8 +303,8 @@ final class BallisticsSystem {
                 bb.alive = false
                 break
             }
-            let hop = hopUp * max(0, 1 - bb.age / 0.6)
-            bb.velocity.y += (gravity + hop) * sdt
+            let hop = bb.hopUp * max(0, 1 - bb.age / 0.6)
+            bb.velocity.y += (bb.gravity + hop) * sdt
 
             let start = bb.position
             let move = bb.velocity * sdt
@@ -252,31 +313,62 @@ final class BallisticsSystem {
 
             if dist > 1e-5 {
                 let dir = move / dist
-                if bb.owner == .player, let zombie = zombieSphereHit?(start, end) {
-                    spawnSegment(from: start, to: end, owner: bb.owner, color: bb.color)
-                    paintBurst(at: end, color: bb.color)
-                    onZombieHit?(zombie, bb.bounces)
-                    bb.alive = false
-                    break
+                if bb.owner == .player {
+                    if let head = botHeadSphere?(), segmentDistance(point: head.center, a: start, b: end) <= head.radius {
+                        paintBurst(at: head.center, color: bb.color)
+                        onBotHit?(bb.bounces, true)
+                        bb.alive = false
+                        break
+                    }
+                    if let torso = botTorsoSphere?(), segmentDistance(point: torso.center, a: start, b: end) <= torso.radius {
+                        hitSpark(at: torso.center, color: Palette.gold)
+                        onBotHit?(bb.bounces, false)
+                        bb.alive = false
+                        break
+                    }
+                    if let zombie = zombieSphereHit?(start, end) {
+                        paintBurst(at: end, color: bb.color)
+                        onZombieHit?(zombie, bb.bounces, bb.damage)
+                        bb.alive = false
+                        break
+                    }
                 }
                 if let hit = castRay(origin: start, direction: dir, length: dist + 0.004) {
                     if hit.isZombie, bb.owner == .player, let entity = hit.entity {
-                        spawnSegment(from: start, to: hit.position, owner: bb.owner, color: bb.color)
                         paintBurst(at: hit.position, color: bb.color)
-                        onZombieHit?(entity, bb.bounces)
+                        onZombieHit?(entity, bb.bounces, bb.damage)
                         bb.alive = false
                         break
                     }
                     if hit.isBot {
                         if bb.owner == .player {
-                            spawnSegment(from: start, to: hit.position, owner: bb.owner, color: bb.color)
                             hitSpark(at: hit.position, color: Palette.gold)
-                            onBotHit?(bb.bounces)
+                            onBotHit?(bb.bounces, false)
                             bb.alive = false
                             break
                         }
                     } else if !hit.isZombie {
-                        spawnSegment(from: start, to: hit.position, owner: bb.owner, color: bb.color)
+                        if bb.isArrow {
+                            if maxBounces > 0 && bb.bounces < 1 {
+                                let n = hit.normal
+                                var reflected = bb.velocity - 2 * simd_dot(bb.velocity, n) * n
+                                reflected *= bounceKeep
+                                if GameMath.isFinite(reflected) && simd_length(reflected) >= 0.8 {
+                                    bb.bounces += 1
+                                    bb.velocity = reflected
+                                    bb.position = hit.position + n * 0.006
+                                    spawnPaintStreak(at: hit.position, normal: n, direction: reflected, color: bb.color)
+                                    onRicochet?(hit.position)
+                                    continue
+                                }
+                            }
+                            stickArrow(at: hit.position, direction: dir, color: bb.color)
+                            spawnSplatter(at: hit.position, normal: hit.normal, color: bb.color)
+                            onArrowThud?(hit.position)
+                            onPaintSplat?(hit.position)
+                            bb.alive = false
+                            break
+                        }
                         if bb.bounces >= maxBounces {
                             spawnSplatter(at: hit.position, normal: hit.normal, color: bb.color)
                             onPaintSplat?(hit.position)
@@ -313,8 +405,14 @@ final class BallisticsSystem {
                 }
             }
 
-            spawnSegment(from: start, to: end, owner: bb.owner, color: bb.color)
+            if !bb.isArrow {
+                spawnSegment(from: start, to: end, owner: bb.owner, color: bb.color)
+            }
             bb.position = end
+            if let vis = bb.visual {
+                vis.position = bb.position
+                vis.orientation = GameMath.orientationAlongY(bb.velocity)
+            }
             if bb.position.y < cameraPosition.y - 6 { bb.alive = false }
             end = bb.position
         }
@@ -329,7 +427,65 @@ final class BallisticsSystem {
         return simd_distance(p, a + ab * t)
     }
 
+    private func isEffectEntity(_ entity: Entity) -> Bool {
+        var e: Entity? = entity
+        while let cur = e {
+            if cur.name == "fx" || cur.name == "splatter" || cur.name == "arrow" || cur.name == "portal" { return true }
+            e = cur.parent
+        }
+        return false
+    }
+
     // MARK: - Effects
+
+    private func makeArrowEntity(color: UIColor) -> Entity {
+        let root = Entity()
+        root.name = "arrow"
+        let shaft = ModelEntity(mesh: arrowShaftMesh, materials: [UnlitMaterial(color: Palette.arrowShaft)])
+        shaft.name = "arrow"
+        root.addChild(shaft)
+        let head = ModelEntity(mesh: makeConeMesh(height: 0.06, radius: 0.016), materials: [UnlitMaterial(color: color)])
+        head.name = "arrow"
+        head.position = SIMD3<Float>(0, 0.24, 0)
+        root.addChild(head)
+        let fletch = ModelEntity(mesh: arrowFletchMesh, materials: [UnlitMaterial(color: color)])
+        fletch.name = "arrow"
+        fletch.position = SIMD3<Float>(0, -0.18, 0)
+        root.addChild(fletch)
+        return root
+    }
+
+    private func makeConeMesh(height: Float, radius: Float) -> MeshResource {
+        let segments = 8
+        var positions: [SIMD3<Float>] = [SIMD3<Float>(0, height * 0.5, 0)]
+        for i in 0..<segments {
+            let a = Float(i) / Float(segments) * Float.pi * 2
+            positions.append(SIMD3<Float>(cos(a) * radius, -height * 0.5, sin(a) * radius))
+        }
+        var indices: [UInt32] = []
+        for i in 0..<segments {
+            let next = (i + 1) % segments
+            indices.append(0)
+            indices.append(UInt32(i + 1))
+            indices.append(UInt32(next + 1))
+        }
+        var descriptor = MeshDescriptor(name: "arrow-head")
+        descriptor.positions = MeshBuffers.Positions(positions)
+        descriptor.primitives = .triangles(indices)
+        return (try? MeshResource.generate(from: [descriptor])) ?? MeshResource.generateSphere(radius: radius)
+    }
+
+    private func stickArrow(at p: SIMD3<Float>, direction: SIMD3<Float>, color: UIColor) {
+        let arrow = makeArrowEntity(color: color)
+        let dir = GameMath.safeNormalize(direction)
+        arrow.position = p - dir * 0.12
+        arrow.orientation = GameMath.orientationAlongY(dir)
+        if stuckArrows.count >= maxStuckArrows {
+            stuckArrows.removeFirst().removeFromParent()
+        }
+        arrowRoot.addChild(arrow)
+        stuckArrows.append(arrow)
+    }
 
     private func spawnSegment(from a: SIMD3<Float>, to b: SIMD3<Float>, owner: BBOwner, color: UIColor) {
         let d = b - a

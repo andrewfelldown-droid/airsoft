@@ -55,10 +55,19 @@ struct ContentView: View {
             crosshair
                 .allowsHitTesting(false)
 
+            if engine.playerWeapon.isBow && engine.bowDrawProgress > 0 {
+                Circle()
+                    .trim(from: 0, to: CGFloat(engine.bowDrawProgress))
+                    .stroke(engine.bowDrawProgress >= 1 ? Color.yellow : Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .frame(width: 54, height: 54)
+                    .rotationEffect(.degrees(-90))
+                    .allowsHitTesting(false)
+            }
+
             if !engine.callout.isEmpty {
                 Text(engine.callout)
                     .font(.system(size: 22, weight: .black, design: .rounded))
-                    .foregroundStyle(engine.callout.contains("RICOCHET") || engine.callout.contains("BANK") ? Color.yellow : Color.white)
+                    .foregroundStyle(engine.callout.contains("RICOCHET") || engine.callout.contains("BANK") || engine.callout.contains("HEADSHOT") ? Color.yellow : Color.white)
                     .shadow(color: .black.opacity(0.8), radius: 4)
                     .offset(y: -70)
                     .allowsHitTesting(false)
@@ -89,6 +98,9 @@ struct ContentView: View {
                     modeSwitcher
                     Spacer(minLength: 0)
                     topButton(engine.meshMode.title, icon: "grid") { engine.cycleMeshMode() }
+                    if engine.playMode == .zombies {
+                        topButton(engine.swarmTheme.title.uppercased(), icon: "person.3.fill") { engine.cycleSwarmTheme() }
+                    }
                     topButton("BOT EDITOR", icon: "slider.horizontal.3") { showEditor = true }
                     topButton("Reset", icon: "arrow.counterclockwise") { engine.resetMatch() }
                 }
@@ -109,6 +121,9 @@ struct ContentView: View {
             statusPill
 
             topButton(engine.meshMode.title, icon: "grid") { engine.cycleMeshMode() }
+            if engine.playMode == .zombies {
+                topButton(engine.swarmTheme.title.uppercased(), icon: "person.3.fill") { engine.cycleSwarmTheme() }
+            }
             topButton("BOT EDITOR", icon: "slider.horizontal.3") { showEditor = true }
             topButton("Reset", icon: "arrow.counterclockwise") { engine.resetMatch() }
         }
@@ -253,17 +268,29 @@ struct ContentView: View {
 
             Spacer()
 
-            Button { engine.placeBotAtReticle() } label: {
-                VStack(spacing: 2) {
-                    Image(systemName: engine.playMode == .zombies ? "burst.fill" : "figure.stand")
-                    Text(placeButtonTitle)
-                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+            VStack(spacing: 6) {
+                if engine.playMode == .zombies {
+                    Button { engine.placePortalAtReticle() } label: {
+                        Text("PLACE PORTAL")
+                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(.black.opacity(0.55), in: Capsule())
+                    }
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(accent.opacity(0.6), lineWidth: 1))
+                Button { engine.placeBotAtReticle() } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: engine.playMode == .zombies ? "burst.fill" : "figure.stand")
+                        Text(placeButtonTitle)
+                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(accent.opacity(0.6), lineWidth: 1))
+                }
             }
 
             fireButton

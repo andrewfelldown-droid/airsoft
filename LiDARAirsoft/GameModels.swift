@@ -9,6 +9,7 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
     case smg
     case carbine
     case shotgun
+    case bow
 
     var id: String { rawValue }
 
@@ -18,6 +19,7 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
         case .smg: return "SMG"
         case .carbine: return "Carbine"
         case .shotgun: return "Shotgun"
+        case .bow: return "Bow"
         }
     }
 
@@ -27,8 +29,11 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
         case .smg: return "SMG"
         case .carbine: return "Rifle"
         case .shotgun: return "Shotgun"
+        case .bow: return "Bow"
         }
     }
+
+    static var botCases: [WeaponKind] { [.pistol, .smg, .carbine, .shotgun] }
 
     var shortTitle: String {
         switch self {
@@ -36,6 +41,7 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
         case .smg: return "SMG"
         case .carbine: return "M4"
         case .shotgun: return "SG"
+        case .bow: return "BOW"
         }
     }
 
@@ -45,6 +51,7 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
         case .smg: return 35
         case .carbine: return 30
         case .shotgun: return 6
+        case .bow: return 12
         }
     }
 
@@ -55,12 +62,13 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
         case .smg: return 0.075
         case .carbine: return 0.105
         case .shotgun: return 0.85
+        case .bow: return 0.35
         }
     }
 
     var automatic: Bool {
         switch self {
-        case .pistol, .shotgun: return false
+        case .pistol, .shotgun, .bow: return false
         case .smg, .carbine: return true
         }
     }
@@ -74,6 +82,7 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
         case .smg: return 0.022
         case .carbine: return 0.012
         case .shotgun: return 0.055
+        case .bow: return 0.004
         }
     }
 
@@ -84,6 +93,7 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
         case .smg: return 26
         case .carbine: return 32
         case .shotgun: return 22
+        case .bow: return 21
         }
     }
 
@@ -93,6 +103,7 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
         case .smg: return 1.7
         case .carbine: return 1.9
         case .shotgun: return 2.4
+        case .bow: return 0.9
         }
     }
 
@@ -103,7 +114,23 @@ enum WeaponKind: String, CaseIterable, Identifiable, Codable {
         case .smg: return 5
         case .carbine: return 3
         case .shotgun: return 1
+        case .bow: return 1
         }
+    }
+
+    var isBow: Bool { self == .bow }
+
+    static func bowLaunchSpeed(draw: Float) -> Float {
+        let d = GameMath.clamp(draw, 0, 1)
+        if d <= 0.25 {
+            return 4.5 + (d / 0.25) * 3.0
+        }
+        return 7.5 + ((d - 0.25) / 0.75) * 13.5
+    }
+
+    static func bowGravity(draw: Float) -> Float {
+        let d = GameMath.clamp(draw, 0, 1)
+        return -9.8 + d * 4.3
     }
 }
 
@@ -245,6 +272,39 @@ enum PlayMode: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum SwarmTheme: String, CaseIterable, Identifiable, Codable {
+    case zombies
+    case gnomes
+    case mixed
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .zombies: return "Zombies"
+        case .gnomes: return "Gnomes"
+        case .mixed: return "Mixed"
+        }
+    }
+    var next: SwarmTheme {
+        switch self {
+        case .gnomes: return .mixed
+        case .mixed: return .zombies
+        case .zombies: return .gnomes
+        }
+    }
+}
+
+enum SwarmArchetype: String, CaseIterable {
+    case crawler
+    case hopper
+    case brute
+    case flanker
+}
+
+struct BreachPoint {
+    var position: SIMD3<Float>
+    var normal: SIMD3<Float>
+}
+
 /// Live-tunable match settings from the Bot Editor.
 final class GameSettings: ObservableObject {
     @Published var botHeight: Float = 1.75
@@ -257,6 +317,7 @@ final class GameSettings: ObservableObject {
     @Published var soundOn: Bool = true
     @Published var hapticsOn: Bool = true
     @Published var playMode: PlayMode = .botDuel
+    @Published var swarmTheme: SwarmTheme = .mixed
 
     static let minBotHeight: Float = 0.15
     static let maxBotHeight: Float = 1.85
@@ -346,6 +407,11 @@ enum Palette {
     static let zombieBody = UIColor(red: 0.28, green: 0.46, blue: 0.30, alpha: 1)
     static let zombieSlate = UIColor(red: 0.32, green: 0.36, blue: 0.34, alpha: 1)
     static let zombieEye = UIColor(red: 0.55, green: 1.0, blue: 0.18, alpha: 1)
+    static let gnomeHat = UIColor(red: 0.95, green: 0.12, blue: 0.16, alpha: 1)
+    static let gnomeBeard = UIColor(red: 0.95, green: 0.95, blue: 0.92, alpha: 1)
+    static let gnomeTunic = UIColor(red: 0.18, green: 0.55, blue: 0.28, alpha: 1)
+    static let portalGlow = UIColor(red: 0.35, green: 0.95, blue: 1.0, alpha: 1)
+    static let arrowShaft = UIColor(red: 0.72, green: 0.52, blue: 0.28, alpha: 1)
 
     static func playerPaint(at index: Int) -> UIColor {
         let paints = playerPaints
