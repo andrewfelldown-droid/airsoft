@@ -300,6 +300,15 @@ enum SwarmArchetype: String, CaseIterable {
     case flanker
 }
 
+enum GnomeMood: String {
+    case breaching
+    case scurryToCover
+    case hiding
+    case peeking
+    case windingUp
+    case repositioning
+}
+
 struct BreachPoint {
     var position: SIMD3<Float>
     var normal: SIMD3<Float>
@@ -318,6 +327,10 @@ final class GameSettings: ObservableObject {
     @Published var hapticsOn: Bool = true
     @Published var playMode: PlayMode = .botDuel
     @Published var swarmTheme: SwarmTheme = .mixed
+    @Published var mobSpeedMultiplier: Float = 1.0
+
+    static let minMobSpeed: Float = 0.3
+    static let maxMobSpeed: Float = 2.5
 
     static let minBotHeight: Float = 0.15
     static let maxBotHeight: Float = 1.85

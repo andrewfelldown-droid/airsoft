@@ -15,7 +15,8 @@ Real-house LiDAR paintball sim: scan your rooms, shoot neon paintballs or a pain
 - The live HUD stays minimal in portrait and landscape: HP, score or wave, weapon switcher, ammo/reload, and the crosshair.
 - Real-wall occlusion stays on in every mesh mode.
 - In Bot Duel, the bot sprints to real cover for the first 3 seconds, then peeks and fires only with a clear muzzle line of sight. Headshots show a gold **HEADSHOT!**
-- In Zombies, use Settings to **Spawn Wave** or **Place Portal**, then tap a wall/window so enemies crawl out of the breach.
+- In Zombies, use Settings to **Spawn Wave** or **Place Portal**, then tap a wall/window so enemies crawl out of the breach. Gnomes scurry to LiDAR cover, peek, and fire arcing slingshots; zombies still rush. Mob Speed scales both.
+
 - Select **BOW**, hold to draw (arc around the crosshair), release to fire. A quick tap lobs a high arc; a full draw is faster and hits harder.
 - Tap anywhere on the open camera view to fire. Reload refills the magazine or quiver.
 - Bank a paintball off a wall into the bot or a zombie for a gold **RICOCHET HIT!**
