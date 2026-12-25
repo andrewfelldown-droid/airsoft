@@ -43,7 +43,7 @@ struct BotEditorSheet: View {
 
                 Section("Bot Weapon") {
                     Picker("Weapon", selection: $settings.botWeapon) {
-                        ForEach(WeaponKind.allCases) { w in Text(w.botTitle).tag(w) }
+                        ForEach(WeaponKind.botCases) { w in Text(w.botTitle).tag(w) }
                     }
                     .pickerStyle(.segmented)
                 }
@@ -76,6 +76,16 @@ struct BotEditorSheet: View {
                     ), in: 0...4, step: 1)
                     .tint(accent)
                     Toggle("Player Health Regen", isOn: $settings.healthRegen)
+                }
+
+                Section("Swarm Theme") {
+                    Picker("Theme", selection: $settings.swarmTheme) {
+                        ForEach(SwarmTheme.allCases) { t in Text(t.title).tag(t) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Gnomes, zombies, or a mixed swarm. Archetypes crawl, hop, brute-stomp, or flank.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("Feedback") {

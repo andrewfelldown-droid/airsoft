@@ -16,6 +16,9 @@ enum GameSound {
     case playerHit
     case reload
     case eliminated
+    case bowTwang
+    case arrowThud
+    case headshot
 }
 
 /// Procedurally synthesized warm, ear-friendly paintball sounds (no audio files needed).
@@ -88,6 +91,7 @@ final class SoundSynth {
         case .smg: lightImpact.impactOccurred(intensity: 0.4)
         case .carbine: mediumImpact.impactOccurred(intensity: 0.5)
         case .shotgun: heavyImpact.impactOccurred(intensity: 0.7)
+        case .bow: mediumImpact.impactOccurred(intensity: 0.45)
         }
     }
 
@@ -208,5 +212,19 @@ final class SoundSynth {
         }
 
         buffers[.eliminated] = marimba(duration: 0.42, freqs: [392.00, 329.63], gain: 0.38)
+
+        buffers[.bowTwang] = makeBuffer(0.22) { t in
+            let env = self.softEnv(t, attack: 0.004, decay: 14.0)
+            let twang = self.sine(196.0 - 40.0 * min(1.0, t / 0.2), t) * 0.55
+            let wood = self.triangle(98.0, t) * 0.18
+            return Float((twang + wood) * env * 0.46)
+        }
+
+        buffers[.arrowThud] = makeBuffer(0.16) { t in
+            let env = self.softEnv(t, attack: 0.006, decay: 18.0)
+            return Float((self.sine(140.0, t) * 0.5 + self.sine(88.0, t) * 0.28) * env * 0.40)
+        }
+
+        buffers[.headshot] = marimba(duration: 0.32, freqs: [659.25, 783.99, 987.77], gain: 0.48)
     }
 }

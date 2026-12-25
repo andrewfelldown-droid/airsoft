@@ -60,6 +60,7 @@ final class TacticalBotController {
 
     // Callbacks supplied by the engine
     var lineOfSight: ((SIMD3<Float>, SIMD3<Float>) -> Bool)?
+    var muzzleLineOfSight: ((SIMD3<Float>, SIMD3<Float>) -> Bool)?
     var surfaceBelow: ((SIMD3<Float>) -> SIMD3<Float>?)?
     var candidatePoints: (() -> [SIMD3<Float>])?
     var fireBB: ((SIMD3<Float>, SIMD3<Float>, WeaponKind) -> Void)?
@@ -222,6 +223,8 @@ final class TacticalBotController {
             part(SIMD3<Float>(0.05, 0.07, 0.70), metal, SIMD3<Float>(0, 0.03, -0.22))
             part(SIMD3<Float>(0.045, 0.06, 0.16), tan, SIMD3<Float>(0, -0.02, -0.30))
             part(SIMD3<Float>(0.045, 0.10, 0.22), tan, SIMD3<Float>(0, -0.01, 0.22))
+        case .bow:
+            part(SIMD3<Float>(0.03, 0.03, 0.55), tan, SIMD3<Float>(0, 0.02, -0.12))
         }
         ammo = w.magazineSize
     }
@@ -234,6 +237,26 @@ final class TacticalBotController {
 
     var eyePosition: SIMD3<Float> {
         return headPivot.convert(position: SIMD3<Float>(0, 0.13, -0.05), to: nil)
+    }
+
+    var headWorldCenter: SIMD3<Float> {
+        return headPivot.convert(position: SIMD3<Float>(0, 0.14, 0), to: nil)
+    }
+
+    var headHitRadius: Float {
+        return max(0.11, 0.13 * scale)
+    }
+
+    var torsoWorldCenter: SIMD3<Float> {
+        return torsoPivot.convert(position: SIMD3<Float>(0, 0.36, 0), to: nil)
+    }
+
+    var torsoHitRadius: Float {
+        return max(0.16, 0.24 * scale)
+    }
+
+    var chestWorldCenter: SIMD3<Float> {
+        return torsoPivot.convert(position: SIMD3<Float>(0, 0.38, 0), to: nil)
     }
 
     func contains(_ entity: Entity) -> Bool {
@@ -363,7 +386,7 @@ final class TacticalBotController {
         }
 
         let eye = eyePosition
-        let sees = lineOfSight?(eye, playerPosition) ?? false
+        let sees = canSeePlayer(playerPosition)
         if sees { seenTime += dt } else { seenTime = max(0, seenTime - dt * 2) }
         let reacted = seenTime >= difficulty.reactionTime
 
@@ -440,7 +463,7 @@ final class TacticalBotController {
             var hasLOS = sees
             if let pp = peekPoint, !hasLOS {
                 moving = move(toward: pp, speed: speed * 0.8, dt: dt)
-                hasLOS = lineOfSight?(eyePosition, playerPosition) ?? false
+                hasLOS = canSeePlayer(playerPosition)
             }
             faceToward(playerPosition, dt: dt, rate: 6)
             if hasLOS && seenTime >= difficulty.reactionTime * 0.6 {
@@ -713,8 +736,27 @@ final class TacticalBotController {
 
     // MARK: - Firing
 
+    private func canSeePlayer(_ playerPosition: SIMD3<Float>) -> Bool {
+        let muzzle = muzzlePosition
+        if let muzzleLOS = muzzleLineOfSight {
+            return muzzleLOS(muzzle, playerPosition)
+        }
+        return lineOfSight?(eyePosition, playerPosition) ?? false
+    }
+
+    private func canFireAt(_ playerPosition: SIMD3<Float>) -> Bool {
+        let muzzle = muzzlePosition
+        let chest = chestWorldCenter
+        if let los = lineOfSight, !los(chest, muzzle) { return false }
+        return canSeePlayer(playerPosition)
+    }
+
     private func fireBurst(dt: Float, playerPosition: SIMD3<Float>) {
         if openingLockRemaining > 0 { return }
+        if !canFireAt(playerPosition) {
+            startRelocation(playerPosition: playerPosition)
+            return
+        }
         if burstLeft <= 0 {
             burstPauseTimer -= dt
             if burstPauseTimer <= 0 {

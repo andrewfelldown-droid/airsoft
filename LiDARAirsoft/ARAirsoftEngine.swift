@@ -38,6 +38,8 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var wave = 1
     @Published private(set) var kills = 0
     @Published private(set) var zombiesAlive = 0
+    @Published private(set) var bowDrawProgress: Float = 0
+    @Published private(set) var swarmTheme: SwarmTheme = .mixed
 
     let settings = GameSettings()
     let arView: ARView
@@ -58,6 +60,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private let meshVisualRoot = AnchorEntity(world: SIMD3<Float>(repeating: 0))
     private let botAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
     private let zombieAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
+    private let portalAnchor = AnchorEntity(world: SIMD3<Float>(repeating: 0))
 
     // Player weapon state
     private var triggerDown = false
@@ -76,6 +79,12 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var hudSyncTimer: Float = 0
     private var elapsed: Float = 0
     private var zombieWaveStarted = false
+    private var bowDrawing = false
+    private var bowHalfTick = false
+    private var bowFullTick = false
+    private var meshBreachPoints: [UUID: [BreachPoint]] = [:]
+    private var customBreachPoints: [BreachPoint] = []
+    private var portalMarkers: [Entity] = []
 
     var cameraPosition: SIMD3<Float> { GameMath.position(of: cameraTransform) }
 
@@ -90,6 +99,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         botAnchor.addChild(bot.root)
         arView.scene.addAnchor(zombieAnchor)
         zombieAnchor.addChild(zombies.root)
+        arView.scene.addAnchor(portalAnchor)
 
         ballistics = BallisticsSystem(arView: arView)
         ballistics.isBotEntity = { [weak self] e in self?.bot.contains(e) ?? false }
@@ -98,17 +108,28 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             guard let self = self, self.playMode == .zombies else { return nil }
             return self.zombies.sphereHit(from: a, to: b)
         }
-        ballistics.onBotHit = { [weak self] bounces in self?.handleBotHit(bounces: bounces) }
-        ballistics.onZombieHit = { [weak self] entity, bounces in self?.handleZombieHit(entity: entity, bounces: bounces) }
+        ballistics.onBotHit = { [weak self] bounces, headshot in self?.handleBotHit(bounces: bounces, headshot: headshot) }
+        ballistics.onZombieHit = { [weak self] entity, bounces, damage in self?.handleZombieHit(entity: entity, bounces: bounces, damage: damage) }
         ballistics.onPlayerHit = { [weak self] in self?.handlePlayerHit() }
         ballistics.onRicochet = { [weak self] p in self?.handleRicochetSound(at: p) }
         ballistics.onPaintSplat = { [weak self] p in self?.handlePaintSplatSound(at: p) }
+        ballistics.onArrowThud = { [weak self] p in self?.handleArrowThud(at: p) }
+        ballistics.botHeadSphere = { [weak self] in
+            guard let self = self, self.botPlaced, !self.bot.isEliminated else { return nil }
+            return (self.bot.headWorldCenter, self.bot.headHitRadius)
+        }
+        ballistics.botTorsoSphere = { [weak self] in
+            guard let self = self, self.botPlaced, !self.bot.isEliminated else { return nil }
+            return (self.bot.torsoWorldCenter, self.bot.torsoHitRadius)
+        }
 
         zombies.candidatePoints = { [weak self] in self?.floorCandidates() ?? [] }
+        zombies.breachPoints = { [weak self] in self?.allBreachPoints() ?? [] }
         zombies.surfaceBelow = { [weak self] p in self?.ballistics.surfaceBelow(p) }
         zombies.onPlayerHit = { [weak self] in self?.handlePlayerHit() }
-        zombies.onPop = { [weak self] p, color in
+        zombies.onPop = { [weak self] p, color, brute in
             self?.ballistics.paintBurst(at: p, color: color)
+            if brute { self?.ballistics.paintBurst(at: p + SIMD3<Float>(0, 0.08, 0), color: color) }
             self?.sound.play(.zombiePop)
             self?.kills = self?.zombies.kills ?? 0
             self?.zombiesAlive = self?.zombies.aliveCount ?? 0
@@ -121,6 +142,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         }
 
         bot.lineOfSight = { [weak self] a, b in self?.ballistics.hasLineOfSight(from: a, to: b) ?? true }
+        bot.muzzleLineOfSight = { [weak self] muzzle, player in
+            self?.muzzleHasClearShot(from: muzzle, to: player) ?? false
+        }
         bot.surfaceBelow = { [weak self] p in self?.ballistics.surfaceBelow(p) }
         bot.candidatePoints = { [weak self] in self?.floorCandidates() ?? [] }
         bot.fireBB = { [weak self] origin, dir, weapon in self?.botFired(origin: origin, dir: dir, weapon: weapon) }
@@ -137,6 +161,10 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         settings.$playstyle.sink { [weak self] p in self?.bot.playstyle = p }.store(in: &settingsSubs)
         settings.$maxBounces.sink { [weak self] b in self?.ballistics.maxBounces = max(0, min(4, b)) }.store(in: &settingsSubs)
         settings.$playMode.sink { [weak self] m in self?.applyPlayMode(m) }.store(in: &settingsSubs)
+        settings.$swarmTheme.sink { [weak self] t in
+            self?.swarmTheme = t
+            self?.zombies.theme = t
+        }.store(in: &settingsSubs)
         settings.$soundOn.sink { [weak self] s in self?.sound.enabled = s }.store(in: &settingsSubs)
         settings.$hapticsOn.sink { [weak self] h in self?.sound.hapticsEnabled = h }.store(in: &settingsSubs)
         settings.objectWillChange.sink { [weak self] _ in
@@ -188,6 +216,8 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     func pause() {
         arView.session.pause()
         triggerDown = false
+        bowDrawing = false
+        bowDrawProgress = 0
     }
 
     // MARK: - Mesh display
@@ -241,6 +271,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         for a in anchors {
             planePoints.removeValue(forKey: a.identifier)
             meshFloorPoints.removeValue(forKey: a.identifier)
+            meshBreachPoints.removeValue(forKey: a.identifier)
             meshAnchorRefs.removeValue(forKey: a.identifier)
             if let v = meshVisuals.removeValue(forKey: a.identifier) { v.removeFromParent() }
         }
@@ -260,6 +291,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             } else if let mesh = a as? ARMeshAnchor {
                 meshAnchorRefs[mesh.identifier] = mesh
                 meshFloorPoints[mesh.identifier] = sampleMeshFloor(mesh)
+                meshBreachPoints[mesh.identifier] = sampleMeshBreach(mesh)
                 if meshMode == .subtle { rebuildMeshVisual(mesh) }
             }
         }
@@ -314,6 +346,54 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         return pts
     }
 
+    /// Collects window/door faces, with wall-edge fallback, as breach spawn points.
+    private func sampleMeshBreach(_ mesh: ARMeshAnchor) -> [BreachPoint] {
+        let geo = mesh.geometry
+        guard let classification = geo.classification else { return [] }
+        let faces = geo.faces
+        let faceCount = faces.count
+        guard faceCount > 0, classification.count > 0 else { return [] }
+        var pts: [BreachPoint] = []
+        let strideN = max(1, faceCount / 28)
+        var f = 0
+        while f < faceCount && pts.count < 10 {
+            let cls = classificationValue(classification, at: f)
+            // ARMeshClassification: 1 = wall, 6 = window, 7 = door
+            if cls == 6 || cls == 7 || cls == 1 {
+                let i0 = faces.vertexIndex(ofFace: f, vertex: 0)
+                let i1 = faces.vertexIndex(ofFace: f, vertex: 1)
+                let i2 = faces.vertexIndex(ofFace: f, vertex: 2)
+                if let a = meshVertex(geo, at: i0), let b = meshVertex(geo, at: i1), let c = meshVertex(geo, at: i2) {
+                    let wa = mesh.transform * SIMD4<Float>(a.x, a.y, a.z, 1)
+                    let wb = mesh.transform * SIMD4<Float>(b.x, b.y, b.z, 1)
+                    let wc = mesh.transform * SIMD4<Float>(c.x, c.y, c.z, 1)
+                    let p = SIMD3<Float>((wa.x + wb.x + wc.x) / 3, (wa.y + wb.y + wc.y) / 3, (wa.z + wb.z + wc.z) / 3)
+                    let n = GameMath.safeNormalize(simd_cross(SIMD3<Float>(wb.x - wa.x, wb.y - wa.y, wb.z - wa.z),
+                                                              SIMD3<Float>(wc.x - wa.x, wc.y - wa.y, wc.z - wa.z)),
+                                                   fallback: SIMD3<Float>(0, 0, 1))
+                    if GameMath.isFinite(p) {
+                        if cls == 6 || cls == 7 || (cls == 1 && p.y > 0.4) {
+                            pts.append(BreachPoint(position: p, normal: n))
+                        }
+                    }
+                }
+            }
+            f += strideN
+        }
+        return pts
+    }
+
+    private func allBreachPoints() -> [BreachPoint] {
+        var pts = customBreachPoints
+        for (_, arr) in meshBreachPoints { pts.append(contentsOf: arr) }
+        if pts.isEmpty {
+            for p in floorCandidates() {
+                pts.append(BreachPoint(position: p + SIMD3<Float>(0, 0.7, 0), normal: SIMD3<Float>(0, 0, 1)))
+            }
+        }
+        return pts
+    }
+
     private func classificationValue(_ source: ARGeometrySource, at index: Int) -> UInt8 {
         guard index >= 0, index < source.count else { return 0 }
         let ptr = source.buffer.contents().advanced(by: source.offset + source.stride * index)
@@ -359,6 +439,13 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     func triggerPressed() {
         triggerDown = true
         shotThisPress = false
+        if playerWeapon.isBow {
+            bowDrawing = true
+            bowDrawProgress = 0
+            bowHalfTick = false
+            bowFullTick = false
+            return
+        }
         if !playerWeapon.automatic {
             tryFire()
             shotThisPress = true
@@ -367,6 +454,11 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     func triggerReleased() {
         triggerDown = false
+        if playerWeapon.isBow && bowDrawing {
+            fireBow()
+        }
+        bowDrawing = false
+        bowDrawProgress = 0
     }
 
     func selectWeapon(_ w: WeaponKind) {
@@ -376,6 +468,8 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         isReloading = false
         reloadTimer = 0
         reloadProgress = 0
+        bowDrawing = false
+        bowDrawProgress = 0
         sound.play(.reload, volume: 0.6)
         sound.tap()
     }
@@ -396,6 +490,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     private func tryFire() {
         guard !roundOver else { return }
+        if playerWeapon.isBow { return }
         if isReloading { return }
         if fireCooldown > 0 { return }
         if ammo <= 0 {
@@ -405,10 +500,45 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         fireCooldown = playerWeapon.fireInterval
         ammo -= 1
 
+        let shot = aimShot()
+        for _ in 0..<max(1, playerWeapon.pellets) {
+            let d = GameMath.randomSpread(shot.dir, halfAngle: playerWeapon.spread)
+            ballistics.fire(from: shot.muzzle, direction: d, speed: playerWeapon.muzzleSpeed, owner: .player)
+        }
+        ballistics.muzzleFlash(at: shot.muzzle + shot.dir * 0.05, color: Palette.playerLime)
+        switch playerWeapon {
+        case .pistol: sound.play(.pistolPop)
+        case .smg: sound.play(.smgPop)
+        case .carbine: sound.play(.riflePop)
+        case .shotgun: sound.play(.shotgunPop)
+        case .bow: break
+        }
+        sound.recoil(playerWeapon)
+        if ammo <= 0 { reload() }
+    }
+
+    private func fireBow() {
+        guard !roundOver else { return }
+        if isReloading { return }
+        if fireCooldown > 0 { return }
+        if ammo <= 0 {
+            reload()
+            return
+        }
+        let draw = GameMath.clamp(bowDrawProgress, 0.05, 1)
+        fireCooldown = playerWeapon.fireInterval
+        ammo -= 1
+        let shot = aimShot()
+        ballistics.fireArrow(from: shot.muzzle, direction: shot.dir, draw: draw)
+        sound.play(.bowTwang)
+        sound.recoil(.bow)
+        if ammo <= 0 { reload() }
+    }
+
+    private func aimShot() -> (muzzle: SIMD3<Float>, dir: SIMD3<Float>) {
         let cam = cameraTransform
         let origin = cameraPosition
         let forward = GameMath.cameraForward(cam)
-        // Muzzle slightly below/right of the camera, aim through the center reticle.
         let right = GameMath.safeNormalize(SIMD3<Float>(cam.columns.0.x, cam.columns.0.y, cam.columns.0.z), fallback: SIMD3<Float>(1, 0, 0))
         let muzzle = origin + forward * 0.25 + right * 0.06 - SIMD3<Float>(0, 0.08, 0)
         var aimPoint = origin + forward * 12
@@ -416,19 +546,46 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             if hit.distance > 0.3 { aimPoint = hit.position }
         }
         let baseDir = GameMath.safeNormalize(aimPoint - muzzle, fallback: forward)
-        for _ in 0..<max(1, playerWeapon.pellets) {
-            let d = GameMath.randomSpread(baseDir, halfAngle: playerWeapon.spread)
-            ballistics.fire(from: muzzle, direction: d, speed: playerWeapon.muzzleSpeed, owner: .player)
+        return (muzzle, baseDir)
+    }
+
+    func cycleSwarmTheme() {
+        settings.swarmTheme = settings.swarmTheme.next
+        swarmTheme = settings.swarmTheme
+        zombies.theme = swarmTheme
+        sound.tap()
+    }
+
+    @discardableResult
+    func placePortalAtReticle() -> Bool {
+        let origin = cameraPosition
+        let forward = GameMath.cameraForward(cameraTransform)
+        guard let hit = ballistics.nearestWorldHit(origin: origin + forward * 0.05, direction: forward, length: 15) else {
+            showCallout("AIM AT A WALL OR WINDOW")
+            return false
         }
-        ballistics.muzzleFlash(at: muzzle + baseDir * 0.05, color: Palette.playerLime)
-        switch playerWeapon {
-        case .pistol: sound.play(.pistolPop)
-        case .smg: sound.play(.smgPop)
-        case .carbine: sound.play(.riflePop)
-        case .shotgun: sound.play(.shotgunPop)
+        let inward = GameMath.safeNormalize(origin - hit.position, fallback: hit.normal)
+        let breach = BreachPoint(position: hit.position + inward * 0.04, normal: inward)
+        customBreachPoints.append(breach)
+        let marker = ModelEntity(mesh: .generateSphere(radius: 0.06), materials: [UnlitMaterial(color: Palette.portalGlow)])
+        marker.name = "portal"
+        marker.position = breach.position
+        portalAnchor.addChild(marker)
+        portalMarkers.append(marker)
+        showCallout("PORTAL SET")
+        sound.tap()
+        return true
+    }
+
+    private func muzzleHasClearShot(from muzzle: SIMD3<Float>, to player: SIMD3<Float>) -> Bool {
+        let delta = player - muzzle
+        let dist = simd_length(delta)
+        guard dist.isFinite, dist > 0.05 else { return true }
+        let dir = delta / dist
+        if let hit = ballistics.nearestWorldHit(origin: muzzle, direction: dir, length: dist) {
+            return hit.distance >= dist - 0.25
         }
-        sound.recoil(playerWeapon)
-        if ammo <= 0 { reload() }
+        return true
     }
 
     // MARK: - Bot placement
@@ -565,6 +722,10 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         zombies.clearAll()
         zombies.resetScores()
         zombieWaveStarted = false
+        bowDrawing = false
+        bowDrawProgress = 0
+        for m in portalMarkers { m.removeFromParent() }
+        portalMarkers.removeAll()
         wave = 1
         kills = 0
         zombiesAlive = 0
@@ -577,10 +738,14 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: - Hit handling
 
-    private func handleBotHit(bounces: Int) {
+    private func handleBotHit(bounces: Int, headshot: Bool) {
         guard botPlaced, !bot.isEliminated, !roundOver else { return }
-        botHits += 1
-        if bounces >= 1 {
+        botHits += headshot ? 2 : 1
+        if headshot {
+            sound.play(.headshot)
+            hitmarker = .hit
+            showCallout("HEADSHOT!")
+        } else if bounces >= 1 {
             sound.play(.bankShot)
             hitmarker = .ricochet
             showCallout(bounces >= 2 ? "BANK SHOT! ×\(bounces)" : "RICOCHET HIT!")
@@ -603,10 +768,10 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
-    private func handleZombieHit(entity: Entity, bounces: Int) {
+    private func handleZombieHit(entity: Entity, bounces: Int, damage: Int) {
         guard playMode == .zombies else { return }
         let paint = Palette.playerPaint(at: kills)
-        let popped = zombies.applyHit(to: entity, paint: paint)
+        let popped = zombies.applyHit(to: entity, paint: paint, damage: damage)
         kills = zombies.kills
         zombiesAlive = zombies.aliveCount
         wave = zombies.wave
@@ -659,6 +824,12 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         sound.play(.ricochet, volume: vol)
     }
 
+    private func handleArrowThud(at p: SIMD3<Float>) {
+        let d = simd_distance(p, cameraPosition)
+        let vol = GameMath.clamp(1.0 - d / 10.0, 0.12, 0.8)
+        sound.play(.arrowThud, volume: vol)
+    }
+
     private func handlePaintSplatSound(at p: SIMD3<Float>) {
         let d = simd_distance(p, cameraPosition)
         let vol = GameMath.clamp(1.0 - d / 10.0, 0.12, 0.85)
@@ -698,6 +869,17 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         if triggerDown && playerWeapon.automatic {
             tryFire()
         }
+        if bowDrawing && playerWeapon.isBow {
+            bowDrawProgress = min(1, bowDrawProgress + dt / 0.75)
+            if bowDrawProgress >= 0.5 && !bowHalfTick {
+                bowHalfTick = true
+                sound.tap()
+            }
+            if bowDrawProgress >= 1 && !bowFullTick {
+                bowFullTick = true
+                sound.tap()
+            }
+        }
 
         // Auto-deploy the bot once the floor has been scanned for a few seconds.
         if playMode == .botDuel && !botPlaced && elapsed > 4 {
@@ -712,6 +894,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             autoPlaceTimer += dt
             if autoPlaceTimer > 0.6 {
                 autoPlaceTimer = 0
+                zombies.theme = settings.swarmTheme
                 zombies.spawnWave(around: cameraPosition, sliderHeight: settings.botHeight)
                 zombieWaveStarted = true
                 wave = zombies.wave
