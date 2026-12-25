@@ -362,7 +362,7 @@ final class GameSettings: ObservableObject {
     static let maxMirageDuration: Float = 60
     static let mirageDurationUnlimited: Float = 61
 
-    var mirageDurationIsUnlimited: Bool { mirageDuration >= maxMirageDuration + 0.5 }
+    var mirageDurationIsUnlimited: Bool { mirageDuration >= Self.maxMirageDuration + 0.5 }
 }
 
 // MARK: - Math helpers
