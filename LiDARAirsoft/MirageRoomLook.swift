@@ -17,7 +17,7 @@ enum MirageSurfaceKind: Int {
 /// Multi-color Mirage room presentation: classified shaded surfaces plus rainbow LiDAR triangle edges.
 enum MirageRoomLook {
     static let hueBucketCount = 12
-    static let maxWireEdges = 72_000
+    static let maxWireEdges = 12_000
 
     static func rebuild(on root: Entity, chunks: [SavedMeshChunk]) {
         for child in Array(root.children) {
@@ -29,11 +29,24 @@ enum MirageRoomLook {
         var hueBuckets: [Int: MeshAccum] = [:]
         var edgeCount = 0
         var seenEdges = Set<UInt64>()
+        var edgeVisit = 0
+        let totalFaces = chunks.reduce(0) { $0 + max(0, $1.triangleCount) }
+        let edgeStride = rainbowEdgeStride(totalFaces: totalFaces)
+        let surfaceReserve = max(64, totalFaces)
+        let edgeReserve = max(32, (Self.maxWireEdges / Self.hueBucketCount) + 8)
 
         for chunk in chunks {
-            appendShaded(chunk, into: &buckets)
+            appendShaded(chunk, into: &buckets, reserveTriangles: surfaceReserve)
             if edgeCount < Self.maxWireEdges {
-                edgeCount += appendRainbowEdges(chunk, into: &hueBuckets, seen: &seenEdges, remaining: Self.maxWireEdges - edgeCount)
+                edgeCount += appendRainbowEdges(
+                    chunk,
+                    into: &hueBuckets,
+                    seen: &seenEdges,
+                    remaining: Self.maxWireEdges - edgeCount,
+                    stride: edgeStride,
+                    visit: &edgeVisit,
+                    reserveRibbons: edgeReserve
+                )
             }
         }
 
@@ -43,7 +56,6 @@ enum MirageRoomLook {
             guard let accum = buckets[kind], let mesh = accum.makeMesh(name: "mirage-surface-\(kind.rawValue)") else { continue }
             let model = ModelEntity(mesh: mesh, materials: [surfaceMaterial(kind)])
             model.name = "saved-mirage-room"
-            model.generateCollisionShapes(recursive: false)
             root.addChild(model)
         }
 
@@ -114,7 +126,35 @@ enum MirageRoomLook {
         return lit
     }
 
-    private static func appendShaded(_ chunk: SavedMeshChunk, into buckets: inout [MirageSurfaceKind: MeshAccum]) {
+    private static func accum(
+        for kind: MirageSurfaceKind,
+        in buckets: inout [MirageSurfaceKind: MeshAccum],
+        reserveTriangles: Int
+    ) -> MeshAccum {
+        if let existing = buckets[kind] { return existing }
+        let created = MeshAccum()
+        created.reserve(triangles: reserveTriangles)
+        buckets[kind] = created
+        return created
+    }
+
+    private static func hueAccum(
+        for bucket: Int,
+        in buckets: inout [Int: MeshAccum],
+        reserveRibbons: Int
+    ) -> MeshAccum {
+        if let existing = buckets[bucket] { return existing }
+        let created = MeshAccum()
+        created.reserveEdgeRibbons(reserveRibbons)
+        buckets[bucket] = created
+        return created
+    }
+
+    private static func appendShaded(
+        _ chunk: SavedMeshChunk,
+        into buckets: inout [MirageSurfaceKind: MeshAccum],
+        reserveTriangles: Int
+    ) {
         let matrix = chunk.matrix
         let faces = chunk.triangleCount
         var f = 0
@@ -128,9 +168,8 @@ enum MirageRoomLook {
                 let n = GameMath.safeNormalize(simd_cross(b - a, c - a), fallback: SIMD3<Float>(0, 1, 0))
                 let cls = f < chunk.classifications.count ? chunk.classifications[f] : 0
                 let kind = classify(normal: n, classification: cls, centroid: (a + b + c) / 3)
-                var accum = buckets[kind] ?? MeshAccum()
+                let accum = accum(for: kind, in: &buckets, reserveTriangles: reserveTriangles)
                 accum.appendTriangle(a, b, c, normal: n)
-                buckets[kind] = accum
             }
             f += 1
         }
@@ -140,7 +179,10 @@ enum MirageRoomLook {
         _ chunk: SavedMeshChunk,
         into buckets: inout [Int: MeshAccum],
         seen: inout Set<UInt64>,
-        remaining: Int
+        remaining: Int,
+        stride: Int,
+        visit: inout Int,
+        reserveRibbons: Int
     ) -> Int {
         let matrix = chunk.matrix
         let faces = chunk.triangleCount
@@ -155,9 +197,9 @@ enum MirageRoomLook {
                let c = SavedRoomMeshStore.worldVertex(chunk, index: i2, matrix: matrix) {
                 let n = GameMath.safeNormalize(simd_cross(b - a, c - a), fallback: SIMD3<Float>(0, 1, 0))
                 let cls = f < chunk.classifications.count ? chunk.classifications[f] : 0
-                added += addEdge(a, b, normal: n, classification: cls, into: &buckets, seen: &seen, remaining: remaining - added)
-                added += addEdge(b, c, normal: n, classification: cls, into: &buckets, seen: &seen, remaining: remaining - added)
-                added += addEdge(c, a, normal: n, classification: cls, into: &buckets, seen: &seen, remaining: remaining - added)
+                added += addEdge(a, b, normal: n, classification: cls, into: &buckets, seen: &seen, remaining: remaining - added, stride: stride, visit: &visit, reserveRibbons: reserveRibbons)
+                added += addEdge(b, c, normal: n, classification: cls, into: &buckets, seen: &seen, remaining: remaining - added, stride: stride, visit: &visit, reserveRibbons: reserveRibbons)
+                added += addEdge(c, a, normal: n, classification: cls, into: &buckets, seen: &seen, remaining: remaining - added, stride: stride, visit: &visit, reserveRibbons: reserveRibbons)
             }
             f += 1
         }
@@ -171,19 +213,30 @@ enum MirageRoomLook {
         classification: UInt8,
         into buckets: inout [Int: MeshAccum],
         seen: inout Set<UInt64>,
-        remaining: Int
+        remaining: Int,
+        stride: Int,
+        visit: inout Int,
+        reserveRibbons: Int
     ) -> Int {
         guard remaining > 0 else { return 0 }
         let key = edgeKey(a, b)
         if seen.contains(key) { return 0 }
         seen.insert(key)
+        visit += 1
+        if stride > 1 && ((visit - 1) % stride) != 0 { return 0 }
         let mid = (a + b) * 0.5
         let hue = rainbowHue(normal: normal, position: mid, classification: classification)
         let bucket = min(Self.hueBucketCount - 1, max(0, Int(hue * Float(Self.hueBucketCount))))
-        var accum = buckets[bucket] ?? MeshAccum()
+        let accum = hueAccum(for: bucket, in: &buckets, reserveRibbons: reserveRibbons)
         accum.appendEdgeRibbon(a, b, width: 0.009)
-        buckets[bucket] = accum
         return 1
+    }
+
+    /// Spread rainbow ribbons across the whole room when a scan has more edges than the cap.
+    private static func rainbowEdgeStride(totalFaces: Int) -> Int {
+        let estimatedUniqueEdges = max(1, totalFaces + totalFaces / 2)
+        if estimatedUniqueEdges <= Self.maxWireEdges { return 1 }
+        return max(1, (estimatedUniqueEdges + Self.maxWireEdges - 1) / Self.maxWireEdges)
     }
 
     static func classify(normal: SIMD3<Float>, classification: UInt8, centroid: SIMD3<Float>) -> MirageSurfaceKind {
@@ -235,12 +288,28 @@ enum MirageRoomLook {
     }
 }
 
-private struct MeshAccum {
+/// Reference-type mesh builder so dictionary storage does not trigger Copy-On-Write
+/// of the vertex arrays on every triangle or edge ribbon.
+private final class MeshAccum {
     var positions: [SIMD3<Float>] = []
     var normals: [SIMD3<Float>] = []
     var indices: [UInt32] = []
 
-    mutating func appendTriangle(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, normal: SIMD3<Float>) {
+    func reserve(triangles: Int) {
+        let verts = max(0, triangles) * 3
+        positions.reserveCapacity(verts)
+        normals.reserveCapacity(verts)
+        indices.reserveCapacity(verts)
+    }
+
+    func reserveEdgeRibbons(_ count: Int) {
+        let ribbons = max(0, count)
+        positions.reserveCapacity(ribbons * 4)
+        normals.reserveCapacity(ribbons * 4)
+        indices.reserveCapacity(ribbons * 12)
+    }
+
+    func appendTriangle(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, normal: SIMD3<Float>) {
         let base = UInt32(positions.count)
         positions.append(a)
         positions.append(b)
@@ -253,7 +322,7 @@ private struct MeshAccum {
         indices.append(base + 2)
     }
 
-    mutating func appendEdgeRibbon(_ a: SIMD3<Float>, _ b: SIMD3<Float>, width: Float) {
+    func appendEdgeRibbon(_ a: SIMD3<Float>, _ b: SIMD3<Float>, width: Float) {
         let dir = b - a
         let len = simd_length(dir)
         guard len.isFinite, len > 1e-4 else { return }
@@ -266,10 +335,29 @@ private struct MeshAccum {
         let p1 = a + side
         let p2 = b + side
         let p3 = b - side
-        appendTriangle(p0, p1, p2, normal: n)
-        appendTriangle(p0, p2, p3, normal: n)
-        appendTriangle(p0, p2, p1, normal: -n)
-        appendTriangle(p0, p3, p2, normal: -n)
+        let base = UInt32(positions.count)
+        positions.append(p0)
+        positions.append(p1)
+        positions.append(p2)
+        positions.append(p3)
+        normals.append(n)
+        normals.append(n)
+        normals.append(n)
+        normals.append(n)
+        // Front
+        indices.append(base)
+        indices.append(base + 1)
+        indices.append(base + 2)
+        indices.append(base)
+        indices.append(base + 2)
+        indices.append(base + 3)
+        // Back
+        indices.append(base)
+        indices.append(base + 2)
+        indices.append(base + 1)
+        indices.append(base)
+        indices.append(base + 3)
+        indices.append(base + 2)
     }
 
     func makeMesh(name: String) -> MeshResource? {
