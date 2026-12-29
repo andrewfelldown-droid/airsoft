@@ -822,7 +822,7 @@ struct PlaySettingsSheet: View {
                 } header: {
                     Text("Mod Menu")
                 } footer: {
-                    Text("Duck Size scales flying ducks and geckos live. FOV changes the 3rd-person Mirage camera immediately. In AR and Duck Hunt, FOV leaves tracking alone and instead tunes distant target size and spawn distance. Range Feel stays Real until you raise it; 100 m–1000 m maps a long-range arrow arc back into the room. Aim stays on the crosshair with no assist.")
+                    Text("Duck Size scales flying ducks and geckos live. FOV changes the 3rd-person Mirage camera immediately. In AR and Duck Hunt, FOV leaves tracking alone and instead tunes distant target size and spawn distance. Range Feel defaults to 100 m; Real is the minimum and keeps room-scale ballistics. 100 m–1000 m maps a long-range arrow arc back into the room. Aim stays on the crosshair with no assist.")
                 }
 
                 Section("Bot Size") {

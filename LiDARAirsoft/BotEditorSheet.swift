@@ -153,7 +153,7 @@ struct BotEditorSheet: View {
                 } header: {
                     Text("Mod Menu")
                 } footer: {
-                    Text("Duck Size scales current ducks and geckos. FOV updates the Mirage 3rd-person camera live. AR passthrough keeps the real camera FOV; in Duck Hunt the same slider changes distant target size and flight distance. Range Feel defaults to Real. Raise it to 100 m–1000 m to stretch arrow time-of-flight, arc, and drop as if the shot were that far, mapped back into the room. Crosshair aim stays true.")
+                    Text("Duck Size scales current ducks and geckos. FOV updates the Mirage 3rd-person camera live. AR passthrough keeps the real camera FOV; in Duck Hunt the same slider changes distant target size and flight distance. Range Feel defaults to 100 m. Real is the minimum. Raise it to 100 m–1000 m to stretch arrow time-of-flight, arc, and drop as if the shot were that far, mapped back into the room. Crosshair aim stays true.")
                 }
 
                 Section("Feedback") {

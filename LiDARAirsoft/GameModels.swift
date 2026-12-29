@@ -374,7 +374,7 @@ final class GameSettings: ObservableObject {
     /// 0 = Real (today's room-scale arrow). Then 100 m ... 1000 m.
     static let minRangeFeel: Float = 0
     static let maxRangeFeel: Float = 1000
-    static let defaultRangeFeel: Float = 0
+    static let defaultRangeFeel: Float = 100
     static let rangeFeelStep: Float = 100
 
     var mirageDurationIsUnlimited: Bool { mirageDuration >= Self.maxMirageDuration + 0.5 }
