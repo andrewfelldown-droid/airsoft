@@ -18,7 +18,8 @@ struct ARViewport: UIViewRepresentable {
 struct ContentView: View {
     @StateObject private var engine = ARAirsoftEngine()
     @Environment(\.scenePhase) private var scenePhase
-    @State private var showSettings = false
+    @State private var showStartMenu = false
+    @State private var showModMenu = false
     @State private var screenFireHeld = false
 
     private let accent = Color(red: 0.35, green: 1.0, blue: 0.6)
@@ -50,17 +51,47 @@ struct ContentView: View {
 
                 switch engine.phase {
                 case .mainMenu:
-                    MainMenuOverlay(engine: engine, portrait: portrait, accent: accent)
+                    MainMenuOverlay(engine: engine, portrait: portrait, accent: accent, onOpenStartMenu: { showStartMenu = true })
                         .padding(.top, max(8, insets.top))
                         .padding(.bottom, max(8, insets.bottom))
                         .padding(.horizontal, portrait ? 14 : 22)
                 case .scanRoom:
-                    ScanRoomOverlay(engine: engine, portrait: portrait, accent: accent)
+                    ScanRoomOverlay(engine: engine, portrait: portrait, accent: accent, onOpenStartMenu: { showStartMenu = true })
                         .padding(.top, max(8, insets.top))
                         .padding(.bottom, max(8, insets.bottom))
                         .padding(.horizontal, portrait ? 14 : 22)
                 case .playing:
                     playingHUD(portrait: portrait, insets: insets)
+                }
+
+                if !AppReleaseFlags.RELEASE_HIDE_MOD && !showStartMenu && !showModMenu {
+                    FloatingModOverlay(accent: accent) {
+                        showModMenu = true
+                    }
+                    .padding(.top, insets.top)
+                    .padding(.bottom, insets.bottom)
+                }
+
+                if showStartMenu {
+                    StartMenuOverlay(
+                        engine: engine,
+                        accent: accent,
+                        onClose: { showStartMenu = false },
+                        onOpenModMenu: {
+                            showStartMenu = false
+                            showModMenu = true
+                        },
+                        onOpenModes: {
+                            showStartMenu = false
+                            engine.openMainMenu()
+                        }
+                    )
+                }
+
+                if showModMenu {
+                    ModMenuOverlay(settings: engine.settings, accent: accent) {
+                        showModMenu = false
+                    }
                 }
             }
         }
@@ -78,14 +109,11 @@ struct ContentView: View {
                 break
             }
         }
-        .sheet(isPresented: $showSettings, onDismiss: {
-            engine.setHUDPaused(false)
-        }) {
-            PlaySettingsSheet(engine: engine)
-                .presentationDetents([.medium, .large])
+        .onChange(of: showStartMenu) { _, _ in
+            engine.setHUDPaused(showStartMenu || showModMenu)
         }
-        .onChange(of: showSettings) { _, open in
-            engine.setHUDPaused(open)
+        .onChange(of: showModMenu) { _, _ in
+            engine.setHUDPaused(showStartMenu || showModMenu)
         }
     }
 
@@ -142,7 +170,7 @@ struct ContentView: View {
             statusCluster
             Spacer(minLength: 8)
             Button {
-                engine.openMainMenu()
+                showStartMenu = true
             } label: {
                 Text("MENU")
                     .font(.system(size: 11, weight: .heavy, design: .rounded))
@@ -153,7 +181,7 @@ struct ContentView: View {
                     .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
             }
             Button {
-                showSettings = true
+                showStartMenu = true
             } label: {
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: 15, weight: .bold))
@@ -162,7 +190,7 @@ struct ContentView: View {
                     .background(.black.opacity(0.55), in: Circle())
                     .overlay(Circle().stroke(.white.opacity(0.18), lineWidth: 1))
             }
-            .accessibilityLabel("Settings")
+            .accessibilityLabel("Start Menu")
         }
     }
 
@@ -181,7 +209,7 @@ struct ContentView: View {
 
     private var scoreText: some View {
         Group {
-            if engine.playMode == .duckHunt {
+            if engine.playMode.isHuntMode {
                 Text("W\(engine.wave)  \(engine.kills)  ×\(engine.duckStreak)")
             } else {
                 Text("\(engine.playerScore)–\(engine.botScore)")
@@ -383,13 +411,25 @@ struct MainMenuOverlay: View {
     @ObservedObject var engine: ARAirsoftEngine
     let portrait: Bool
     let accent: Color
+    var onOpenStartMenu: () -> Void
 
     var body: some View {
         ScrollView(showsIndicators: false) {
         VStack(spacing: portrait ? 14 : 10) {
-            Text("LIDAR AIRSOFT")
-                .font(.system(size: portrait ? 28 : 24, weight: .black, design: .rounded))
-                .foregroundStyle(.white)
+            HStack {
+                Text("LIDAR AIRSOFT")
+                    .font(.system(size: portrait ? 28 : 24, weight: .black, design: .rounded))
+                    .foregroundStyle(.white)
+                Spacer()
+                Button(action: onOpenStartMenu) {
+                    Text("MENU")
+                        .font(.system(size: 12, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.black.opacity(0.55), in: Capsule())
+                }
+            }
             Text(engine.lidarAvailable ? "Scan a room or long hallway, then pick a mode." : "LiDAR unavailable — plane tracking still works.")
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .foregroundStyle(.white.opacity(0.82))
@@ -452,13 +492,14 @@ struct ScanRoomOverlay: View {
     @ObservedObject var engine: ARAirsoftEngine
     let portrait: Bool
     let accent: Color
+    var onOpenStartMenu: () -> Void
 
     var body: some View {
         ScrollView(showsIndicators: false) {
         VStack(spacing: 12) {
             HStack {
                 Button {
-                    engine.openMainMenu()
+                    onOpenStartMenu()
                 } label: {
                     Text("MENU")
                         .font(.system(size: 12, weight: .heavy, design: .rounded))
@@ -483,7 +524,7 @@ struct ScanRoomOverlay: View {
             Spacer()
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Walk the full room or hallway so LiDAR can map walls, floor, and cover. Keep scanning until Room Scan Coverage reaches about 85–90% and turns green. You can still Save Map anytime. Range is tuned for 20–25 m halls.")
+                Text("Walk the full room or hallway so LiDAR can map walls, floor, and cover. Keep scanning until Room Scan Coverage, derived from floor and wall coverage, reaches about 85–90% and turns green. You can still Save Map anytime. Range is tuned for 20–25 m halls.")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
                 statusLine("LiDAR mesh anchors", "\(engine.meshAnchorCount)")
@@ -822,7 +863,7 @@ struct PlaySettingsSheet: View {
                 } header: {
                     Text("Mod Menu")
                 } footer: {
-                    Text("Duck Size scales flying ducks and geckos live. FOV changes the 3rd-person Mirage camera immediately. In AR and Duck Hunt, FOV leaves tracking alone and instead tunes distant target size and spawn distance. Range Feel defaults to 100 m; Real is the minimum and keeps room-scale ballistics. 100 m–1000 m maps a long-range arrow arc back into the room. Aim stays on the crosshair with no assist.")
+                    Text("Open MENU on the HUD for the Start Menu, then MOD MENU at the bottom. Duck Size scales flying ducks and wall geckos live. FOV changes the 3rd-person Mirage camera immediately. Range Feel defaults to 100 m; Real keeps today's room-scale arrow. 100 m–1000 m keeps full arrow speed and scales the room to a long-range shot. Aim stays on the crosshair with no assist.")
                 }
 
                 Section("Bot Size") {

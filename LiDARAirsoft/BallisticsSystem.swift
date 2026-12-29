@@ -24,6 +24,9 @@ struct BB {
     var hopUp: Float
     var maxAge: Float
     var visual: Entity?
+    var launchOrigin: SIMD3<Float>
+    var rangeRoomDist: Float
+    var rangeVirtualDist: Float
 }
 
 struct WorldHit {
@@ -165,6 +168,8 @@ final class BallisticsSystem {
         let hop: Float
         var launchSpeed = max(1, speed)
         var arrowMaxAge = maxLife
+        var rangeRoomDist: Float = 0
+        var rangeVirtualDist: Float = 0
         if isArrow {
             gravity = gravityOverride ?? WeaponKind.bowGravity(draw: draw)
             hop = 0
@@ -172,6 +177,8 @@ final class BallisticsSystem {
             launchSpeed = ranged.speed
             gravity = ranged.gravity
             arrowMaxAge = ranged.maxAge
+            rangeRoomDist = ranged.roomDist
+            rangeVirtualDist = ranged.virtualDist
         } else if isSlingshot {
             gravity = -9.8
             hop = 0
@@ -184,6 +191,7 @@ final class BallisticsSystem {
             let arrow = makeArrowEntity(color: color)
             arrow.position = origin
             arrow.orientation = GameMath.orientationAlongY(dir)
+            arrow.scale = SIMD3<Float>(repeating: 1)
             fxRoot.addChild(arrow)
             visual = arrow
         } else {
@@ -193,28 +201,48 @@ final class BallisticsSystem {
             head.name = "fx"
             addFX(head, life: isSlingshot ? 0.12 : 0.07, velocity: dir * speed, shrink: false)
         }
-        let bb = BB(position: origin, velocity: dir * launchSpeed, bounces: 0, age: 0, owner: owner, alive: true, color: color, isArrow: isArrow, isSlingshot: isSlingshot, damage: damage, gravity: gravity, hopUp: hop, maxAge: arrowMaxAge, visual: visual)
+        let bb = BB(position: origin, velocity: dir * launchSpeed, bounces: 0, age: 0, owner: owner, alive: true, color: color, isArrow: isArrow, isSlingshot: isSlingshot, damage: damage, gravity: gravity, hopUp: hop, maxAge: arrowMaxAge, visual: visual, launchOrigin: origin, rangeRoomDist: rangeRoomDist, rangeVirtualDist: rangeVirtualDist)
         bbs.append(bb)
     }
 
-    /// Real keeps today's launch. Above Real, simulate the same arrow at the virtual
-    /// distance, then scale speed, gravity, and lifetime so that trajectory fits the room.
-    private func rangedArrowLaunch(origin: SIMD3<Float>, direction: SIMD3<Float>, speed: Float, gravity: Float) -> (speed: Float, gravity: Float, maxAge: Float) {
+    /// Apollo's Arc feel targets, used only above Real.
+    private let apolloArrowSpeed: Float = 245
+    private let apolloGravity: Float = 30
+    private let apolloFastForward: Float = 3
+    private let apolloMeshScalePerMeter: Float = 0.006
+
+    /// Real keeps today's launch. Above Real, the arrow stays at full room speed
+    /// (never slower than Real). Virtual Apollo drop is mapped into the room by
+    /// roomDistance/virtualDistance, and the mesh shrinks as the shot flies out.
+    private func rangedArrowLaunch(origin: SIMD3<Float>, direction: SIMD3<Float>, speed: Float, gravity: Float) -> (speed: Float, gravity: Float, maxAge: Float, roomDist: Float, virtualDist: Float) {
         let feel = GameSettings.snappedRangeFeel(rangeFeelMeters)
         if feel < 50 {
-            return (speed, gravity, maxLife)
+            return (speed, gravity, maxLife, 0, 0)
         }
         var roomDist: Float = 4.0
         if let hit = nearestWorldHit(origin: origin, direction: direction, length: ScanRange.aimCast) {
             roomDist = hit.distance
         }
         roomDist = GameMath.clamp(roomDist, 1.4, 12)
-        let scale = roomDist / feel
-        let mappedSpeed = max(0.08, speed * scale)
-        let mappedGravity = gravity * scale
-        let virtualTOF = feel / max(1, speed)
-        let mappedAge = GameMath.clamp(virtualTOF + 1.6, maxLife, 56)
-        return (mappedSpeed, mappedGravity, mappedAge)
+        let realSpeed = max(1, speed)
+        let mappedApolloSpeed = apolloArrowSpeed * apolloFastForward * (roomDist / feel)
+        let launchSpeed = max(realSpeed, mappedApolloSpeed)
+        let virtualTOF = feel / apolloArrowSpeed
+        let virtualDrop = 0.5 * apolloGravity * virtualTOF * virtualTOF
+        let roomDrop = virtualDrop * (roomDist / feel)
+        let playTOF = roomDist / launchSpeed
+        let mappedGravity = -2 * roomDrop / max(0.0008, playTOF * playTOF)
+        return (launchSpeed, mappedGravity, maxLife, roomDist, feel)
+    }
+
+    private func rangedArrowVisualScale(traveled: Float, roomDist: Float, virtualDist: Float) -> Float {
+        guard virtualDist >= 50, roomDist > 0.2 else { return 1 }
+        let u = GameMath.clamp(traveled / roomDist, 0, 1.25)
+        let virtualTraveled = traveled * (virtualDist / roomDist)
+        let worldScale = roomDist / virtualDist
+        let apolloKeep = max(1, virtualTraveled * apolloMeshScalePerMeter)
+        let far = GameMath.clamp(worldScale * apolloKeep * 16, 0.18, 0.62)
+        return 1 + (far - 1) * min(1, u)
     }
 
     func muzzleFlash(at p: SIMD3<Float>, color: UIColor) {
@@ -447,7 +475,7 @@ final class BallisticsSystem {
                                     continue
                                 }
                             }
-                            stickArrow(at: hit.position, direction: dir, color: bb.color)
+                            stickArrow(at: hit.position, direction: dir, color: bb.color, scale: bb.visual?.scale.x ?? 1)
                             spawnSplatter(at: hit.position, normal: hit.normal, color: bb.color)
                             onArrowThud?(hit.position)
                             onPaintSplat?(hit.position)
@@ -498,6 +526,11 @@ final class BallisticsSystem {
             if let vis = bb.visual {
                 vis.position = bb.position
                 vis.orientation = GameMath.orientationAlongY(bb.velocity)
+                if bb.rangeVirtualDist >= 50 {
+                    let traveled = simd_distance(bb.launchOrigin, bb.position)
+                    let s = rangedArrowVisualScale(traveled: traveled, roomDist: bb.rangeRoomDist, virtualDist: bb.rangeVirtualDist)
+                    vis.scale = SIMD3<Float>(repeating: s)
+                }
             }
             if bb.position.y < cameraPosition.y - 6 { bb.alive = false }
             end = bb.position
@@ -561,11 +594,12 @@ final class BallisticsSystem {
         return (try? MeshResource.generate(from: [descriptor])) ?? MeshResource.generateSphere(radius: radius)
     }
 
-    private func stickArrow(at p: SIMD3<Float>, direction: SIMD3<Float>, color: UIColor) {
+    private func stickArrow(at p: SIMD3<Float>, direction: SIMD3<Float>, color: UIColor, scale: Float = 1) {
         let arrow = makeArrowEntity(color: color)
         let dir = GameMath.safeNormalize(direction)
         arrow.position = p - dir * 0.12
         arrow.orientation = GameMath.orientationAlongY(dir)
+        arrow.scale = SIMD3<Float>(repeating: max(0.18, scale))
         if stuckArrows.count >= maxStuckArrows {
             stuckArrows.removeFirst().removeFromParent()
         }

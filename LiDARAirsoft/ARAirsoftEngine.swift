@@ -168,7 +168,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         ballistics.isBotEntity = { [weak self] e in self?.bot.contains(e) ?? false }
         ballistics.isTargetEntity = { [weak self] e in self?.ducks.contains(e) ?? false }
         ballistics.targetSphereHit = { [weak self] a, b in
-            guard let self = self, self.playMode == .duckHunt else { return nil }
+            guard let self = self, self.playMode.isHuntMode else { return nil }
             return self.ducks.sphereHit(from: a, to: b)
         }
         ballistics.onBotHit = { [weak self] bounces, headshot in self?.handleBotHit(bounces: bounces, headshot: headshot) }
@@ -1111,9 +1111,15 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         case .duckHunt:
             bot.remove()
             botPlaced = false
-            ducks.start()
+            ducks.start(kind: .ducks)
             wave = ducks.wave
-            statusText = "Ducks and geckos incoming"
+            statusText = "Ducks incoming"
+        case .geckos:
+            bot.remove()
+            botPlaced = false
+            ducks.start(kind: .geckos)
+            wave = ducks.wave
+            statusText = "Geckos incoming"
         }
     }
 
@@ -1261,7 +1267,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func handleDuckHit(entity: Entity, bounces: Int, damage: Int) {
-        guard playMode == .duckHunt else { return }
+        guard playMode.isHuntMode else { return }
         _ = damage
         let popped = ducks.applyHit(to: entity)
         kills = ducks.score
@@ -1288,7 +1294,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func handlePlayerHit() {
-        if playMode == .duckHunt { return }
+        if playMode.isHuntMode { return }
         guard !roundOver else { return }
         playerHits += 1
         timeSincePlayerHit = 0
@@ -1318,7 +1324,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         let d = simd_distance(p, cameraPosition)
         let vol = GameMath.clamp(1.0 - d / 16.0, 0.12, 0.8)
         sound.play(.arrowThud, volume: vol)
-        if playMode == .duckHunt {
+        if playMode.isHuntMode {
             ducks.noteMiss()
             duckStreak = ducks.streak
         }
@@ -1415,7 +1421,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
                 mirageSettleTimer = 0
             }
 
-            if !hudPaused && playMode == .duckHunt {
+            if !hudPaused && playMode.isHuntMode {
                 let duckFocus = mirage.isActive ? mirage.position : cameraPosition
                 ducks.update(dt: dt, playerPosition: duckFocus)
                 if wave != ducks.wave { wave = ducks.wave }
@@ -1908,7 +1914,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
                 let len = simd_length(nRaw)
                 var isWall = abs(len) > 1e-5 && abs(nRaw.y / max(len, 1e-4)) < 0.42
                 if let classification = geo.classification, f < classification.count {
-                    isWall = classificationValue(classification, at: f) == 1
+                    let cls = classificationValue(classification, at: f)
+                    // Class 0 is "none". Keep vertical faces so thin scans still yield cling spots.
+                    isWall = cls == 1 || (cls == 0 && isWall)
                 }
                 if isWall, len > 1e-5 {
                     var n = nRaw / len
@@ -1972,7 +1980,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         guard phase == .playing, !roundOver else { return }
         let s: String
         switch playMode {
-        case .duckHunt:
+        case .duckHunt, .geckos:
             s = mirageActive ? "Mirage active" : "Wave \(wave) · streak \(duckStreak)"
         case .mirage:
             s = mirageActive ? "Mirage active" : (mirageReady ? "Double-tap left to throw Mirage" : "Mirage cooling down")
