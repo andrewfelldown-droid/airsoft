@@ -12,7 +12,7 @@ workflows:
         script: xcodegen generate
       - name: Verify Info.plist privacy keys
         script: |
-          grep -q NSCameraUsageDescription LiDARAirsoft/Info.plist && grep -q NSMotionUsageDescription LiDARAirsoft/Info.plist
+          grep -q NSCameraUsageDescription LiDARAirsoft/Info.plist && grep -q NSMotionUsageDescription LiDARAirsoft/Info.plist && grep -q NSLocalNetworkUsageDescription LiDARAirsoft/Info.plist && grep -q NSNearbyInteractionUsageDescription LiDARAirsoft/Info.plist && grep -q NSBluetoothAlwaysUsageDescription LiDARAirsoft/Info.plist && grep -q "_lidar-coop._tcp" LiDARAirsoft/Info.plist
           test -f LiDARAirsoft.xcodeproj/project.pbxproj
           grep -q "INFOPLIST_FILE = LiDARAirsoft/Info.plist" LiDARAirsoft.xcodeproj/project.pbxproj
       - name: Show Xcode version
@@ -34,6 +34,9 @@ workflows:
           test -d "$APP_PATH"
           /usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :NSMotionUsageDescription" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSNearbyInteractionUsageDescription" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSBluetoothAlwaysUsageDescription" "$APP_PATH/Info.plist"
           rm -rf Payload build/LiDARAirsoft-unsigned.ipa
           mkdir Payload
           cp -R "$APP_PATH" Payload/

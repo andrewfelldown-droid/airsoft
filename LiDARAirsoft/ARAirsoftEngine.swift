@@ -73,6 +73,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     let bot = TacticalBotController()
     let mirage = MirageCharacterController()
     let ducks = DuckHuntController()
+    let coop = LocalCoopController()
 
     private var updateSub: Cancellable?
     private var settingsSubs: [AnyCancellable] = []
@@ -276,6 +277,18 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         applyFieldOfView(settings.fieldOfView)
         playerWeapon = .bow
         ammo = WeaponKind.bow.magazineSize
+        coop.attach(engine: self)
+        coop.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &settingsSubs)
+    }
+
+    var roomIsSynced: Bool {
+        !relocalizing && trackingText == "Tracking"
+    }
+
+    func flashCallout(_ text: String) {
+        showCallout(text)
     }
 
     // MARK: - Session
@@ -506,6 +519,130 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             mapStatusText = "Load failed"
             showCallout("LOAD FAILED")
         }
+    }
+
+    /// Capture the live room for co-op joiners. Does not write Save Map files.
+    func exportSharedRoom(completion: @escaping (Data?, Data?) -> Void) {
+        let liveAnchors = Array(meshAnchorRefs.values)
+        let savedMapURL = worldMapURL()
+        arView.session.getCurrentWorldMap { worldMap, _ in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var mapData: Data? = nil
+                if let worldMap {
+                    mapData = try? NSKeyedArchiver.archivedData(withRootObject: worldMap, requiringSecureCoding: true)
+                } else if let saved = try? Data(contentsOf: savedMapURL) {
+                    mapData = saved
+                }
+                var meshData: Data? = nil
+                if SavedRoomMeshStore.exists(), let savedMesh = try? Data(contentsOf: SavedRoomMeshStore.fileURL()) {
+                    meshData = savedMesh
+                } else {
+                    let live = SavedRoomMeshStore.capture(from: liveAnchors)
+                    if !live.chunks.isEmpty {
+                        meshData = try? JSONEncoder().encode(live)
+                    }
+                }
+                DispatchQueue.main.async {
+                    completion(mapData, meshData)
+                }
+            }
+        }
+    }
+
+    /// Apply a host world map / mesh without touching the local Save / Load Map files.
+    func applySharedRoom(mapData: Data, meshData: Data?) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let map = try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: mapData) else {
+                DispatchQueue.main.async { self?.showCallout("ROOM MAP FAILED") }
+                return
+            }
+            let meshFile = meshData.flatMap { try? JSONDecoder().decode(SavedRoomMeshFile.self, from: $0) }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.loadedWorldMap = map
+                self.planePoints.removeAll()
+                self.meshFloorPoints.removeAll()
+                self.meshAnchorRefs.removeAll()
+                for (_, v) in self.meshVisuals { v.removeFromParent() }
+                self.meshVisuals.removeAll()
+                self.meshAnchorCount = 0
+                self.floorCount = 0
+                if let meshFile {
+                    self.applyIncomingRoomMesh(meshFile)
+                }
+                self.runSession(reset: false, worldMap: map)
+                self.mapReady = false
+                self.showCallout("LOOK AROUND TO SYNC")
+            }
+        }
+    }
+
+    private func applyIncomingRoomMesh(_ file: SavedRoomMeshFile) {
+        clearSavedMeshVisuals()
+        savedMeshCollider.replace(with: file)
+        savedMeshAvailable = !file.chunks.isEmpty
+        restoredSavedMesh = savedMeshAvailable
+        scanRawTriangleCount = file.rawTriangleCount ?? file.triangleCount
+        scanBakedTriangleCount = file.bakedTriangleCount ?? file.triangleCount
+        rebuildSavedMeshVisuals()
+        coverageDirty = true
+        lastCoverageElapsed = -1
+        refreshScanCoverage()
+    }
+
+    func beginCoopMatch(mode: PlayMode, replica: Bool) {
+        selectedMode = mode
+        settings.playMode = mode
+        playMode = mode
+        phase = .playing
+        resetMatch()
+        bot.remove()
+        botPlaced = false
+        if replica {
+            ducks.startReplica(kind: mode == .geckos ? .geckos : .ducks)
+        } else {
+            ducks.start(kind: mode == .geckos ? .geckos : .ducks)
+            ducks.setCoopRoundMode(true)
+        }
+        wave = ducks.wave
+        statusText = replica ? "Look around to sync the room" : (mode == .geckos ? "Geckos incoming" : "Ducks incoming")
+    }
+
+    func endCoopMatch(returnToMenu: Bool) {
+        ducks.setCoopRoundMode(false)
+        if returnToMenu {
+            openMainMenu()
+        }
+    }
+
+    func huntSnapshot() -> HuntNetSnapshot {
+        ducks.snapshot()
+    }
+
+    func applyHuntSnapshot(_ snap: HuntNetSnapshot, dt: Float) {
+        ducks.applyReplicaSnapshot(snap)
+        if dt > 0 {
+            ducks.update(dt: dt, playerPosition: cameraPosition)
+        }
+        wave = ducks.wave
+        kills = ducks.score
+        playerScore = ducks.score
+    }
+
+    @discardableResult
+    func confirmHuntHit(targetID: Int) -> Bool {
+        let popped = ducks.applyHit(id: targetID)
+        kills = ducks.score
+        duckStreak = ducks.streak
+        wave = ducks.wave
+        playerScore = ducks.score
+        return popped
+    }
+
+    func markCoopRoundOver() {
+        roundOver = true
+        statusText = "Round clear"
+        showCallout("ROUND CLEAR")
     }
 
     private func worldMapURL() -> URL {
@@ -1269,6 +1406,13 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private func handleDuckHit(entity: Entity, bounces: Int, damage: Int) {
         guard playMode.isHuntMode else { return }
         _ = damage
+        if coop.isMatchLive, let tid = ducks.targetID(for: entity) {
+            coop.claimHit(targetID: tid)
+            sound.hitConfirm()
+            hitmarker = bounces >= 1 ? .ricochet : .hit
+            hitmarkerTimer = 0.35
+            return
+        }
         let popped = ducks.applyHit(to: entity)
         kills = ducks.score
         duckStreak = ducks.streak
@@ -1423,7 +1567,11 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
             if !hudPaused && playMode.isHuntMode {
                 let duckFocus = mirage.isActive ? mirage.position : cameraPosition
-                ducks.update(dt: dt, playerPosition: duckFocus)
+                if coop.replicaHunt {
+                    ducks.update(dt: dt, playerPosition: duckFocus)
+                } else {
+                    ducks.update(dt: dt, playerPosition: duckFocus)
+                }
                 if wave != ducks.wave { wave = ducks.wave }
                 if kills != ducks.score { kills = ducks.score }
                 if duckStreak != ducks.streak { duckStreak = ducks.streak }
@@ -1469,6 +1617,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             } else {
                 restoreLiveARCameraIfIdle()
             }
+        }
+        if coop.isActive {
+            coop.tick(dt: dt, camera: cameraTransform, roomSynced: roomIsSynced)
         }
         _ = sessionStarted
         _ = pendingPlayAfterLoad

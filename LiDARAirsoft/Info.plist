@@ -48,5 +48,18 @@
 	<string>LiDAR Airsoft uses the camera and LiDAR to scan your real rooms so BBs can ricochet off your walls and the bot can hide behind your furniture.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>LiDAR Airsoft uses motion data to keep AR tracking stable while you move and lean around cover.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>LiDAR Airsoft uses the local network to host or join a same-room co-op lobby with nearby iPhones.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_lidar-coop._tcp</string>
+		<string>_lidar-coop._udp</string>
+	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>LiDAR Airsoft uses Bluetooth to find nearby iPhones for local co-op when Wi-Fi discovery needs help.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>LiDAR Airsoft uses Bluetooth to find nearby iPhones for local co-op.</string>
+	<key>NSNearbyInteractionUsageDescription</key>
+	<string>LiDAR Airsoft uses Ultra Wideband to place nearby friends in the shared AR room.</string>
 </dict>
 </plist>
