@@ -12,7 +12,7 @@ workflows:
         script: xcodegen generate
       - name: Verify Info.plist privacy keys
         script: |
-          grep -q NSCameraUsageDescription LiDARAirsoft/Info.plist && grep -q NSMotionUsageDescription LiDARAirsoft/Info.plist
+          grep -q NSCameraUsageDescription LiDARAirsoft/Info.plist && grep -q NSMotionUsageDescription LiDARAirsoft/Info.plist && grep -q NSLocalNetworkUsageDescription LiDARAirsoft/Info.plist && grep -q NSNearbyInteractionUsageDescription LiDARAirsoft/Info.plist && grep -q NSBluetoothAlwaysUsageDescription LiDARAirsoft/Info.plist && grep -q "_lidar-coop._tcp" LiDARAirsoft/Info.plist
           test -f LiDARAirsoft.xcodeproj/project.pbxproj
           grep -q "INFOPLIST_FILE = LiDARAirsoft/Info.plist" LiDARAirsoft.xcodeproj/project.pbxproj
       - name: Show Xcode version
@@ -34,6 +34,9 @@ workflows:
           test -d "$APP_PATH"
           /usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :NSMotionUsageDescription" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSNearbyInteractionUsageDescription" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSBluetoothAlwaysUsageDescription" "$APP_PATH/Info.plist"
           rm -rf Payload build/LiDARAirsoft-unsigned.ipa
           mkdir Payload
           cp -R "$APP_PATH" Payload/
@@ -41,3 +44,39 @@ workflows:
           ls -la build/LiDARAirsoft-unsigned.ipa
     artifacts:
       - build/LiDARAirsoft-unsigned.ipa
+
+  # Signed App Store / TestFlight build. Uses the Codemagic App Store Connect
+  # integration named "codemagic" and the Apple Distribution certificate already
+  # on the team. project.yml is signable; the unsigned workflow still passes
+  # CODE_SIGNING_ALLOWED=NO on the xcodebuild command line.
+  ios-app-store:
+    name: "LiDARAirsoft App Store / TestFlight"
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: codemagic
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.drewfelldown.lidarairsoft
+    scripts:
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Generate Xcode project
+        script: xcodegen generate
+      - name: Set up code signing
+        script: xcode-project use-profiles
+      - name: Build signed IPA
+        script: |
+          xcode-project build-ipa \
+            --project LiDARAirsoft.xcodeproj \
+            --scheme LiDARAirsoft
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true

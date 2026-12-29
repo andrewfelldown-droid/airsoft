@@ -34,6 +34,8 @@ final class DuckHuntController {
     }
 
     private struct Duck {
+        var netID: Int
+        var lookIndex: Int
         var entity: Entity
         var leftWing: Entity
         var rightWing: Entity
@@ -51,6 +53,7 @@ final class DuckHuntController {
         var color: UIColor
         var probeAge: Float
         var avoid: SIMD3<Float>
+        var replicaTarget: SIMD3<Float>
     }
 
     private enum GeckoPhase {
@@ -60,6 +63,8 @@ final class DuckHuntController {
     }
 
     private struct Gecko {
+        var netID: Int
+        var lookIndex: Int
         var entity: Entity
         var hitbox: ModelEntity
         var position: SIMD3<Float>
@@ -78,6 +83,7 @@ final class DuckHuntController {
         var radius: Float
         var color: UIColor
         var crawl: Float
+        var replicaTarget: SIMD3<Float>
     }
 
     struct WallSpot {
@@ -119,6 +125,9 @@ final class DuckHuntController {
     private var wallRefreshAge: Float = 99
     private var probeBudget: Int = 0
     private var huntKind: HuntKind = .ducks
+    private var nextNetID = 1
+    private var replicaMode = false
+    private var coopRoundMode = false
     private let meshes = DuckMeshCache()
     private let geckoMeshes = GeckoMeshCache()
     private var materialsByLook: [DuckLook: DuckMaterialSet] = [:]
@@ -173,6 +182,29 @@ final class DuckHuntController {
         awaitingFirstWave = true
         volumeAge = 99
         wallRefreshAge = 99
+        nextNetID = 1
+        replicaMode = false
+        coopRoundMode = false
+    }
+
+    func startReplica(kind: HuntKind) {
+        huntKind = kind
+        running = true
+        root.isEnabled = true
+        wave = 1
+        score = 0
+        streak = 0
+        awaitingFirstWave = false
+        volumeAge = 99
+        wallRefreshAge = 99
+        replicaMode = true
+        coopRoundMode = true
+        clearAll()
+    }
+
+    func setCoopRoundMode(_ on: Bool) {
+        coopRoundMode = on
+        if on { replicaMode = false }
     }
 
     func stop() {
@@ -185,6 +217,9 @@ final class DuckHuntController {
         waveClearTimer = 0
         awaitingFirstWave = false
         wallSpots.removeAll()
+        replicaMode = false
+        coopRoundMode = false
+        nextNetID = 1
     }
 
     func clearAll() {
@@ -280,6 +315,10 @@ final class DuckHuntController {
         guard running else { return }
         let dt = GameMath.clamp(rawDt, 0, 0.05)
         if dt <= 0 { return }
+        if replicaMode {
+            updateReplica(dt: dt)
+            return
+        }
         probeBudget = 42
         refreshVolumeIfNeeded(dt: dt, player: playerPosition)
         if huntKind == .geckos {
@@ -313,6 +352,7 @@ final class DuckHuntController {
         refreshAliveCount()
 
         if aliveCount == 0 {
+            if coopRoundMode { return }
             waveClearTimer += dt
             if waveClearTimer > 1.4 {
                 waveClearTimer = 0
@@ -322,6 +362,135 @@ final class DuckHuntController {
         } else {
             waveClearTimer = 0
         }
+    }
+
+    func targetID(for entity: Entity) -> Int? {
+        if let duck = ducks.first(where: { $0.alive && ($0.hitbox === entity || $0.entity === entity || entity.parent === $0.entity) }) {
+            return duck.netID
+        }
+        if let gecko = geckos.first(where: { !$0.scored && ($0.hitbox === entity || $0.entity === entity || entity.parent === $0.entity) }) {
+            return gecko.netID
+        }
+        return nil
+    }
+
+    @discardableResult
+    func applyHit(id: Int) -> Bool {
+        if let idx = ducks.firstIndex(where: { $0.alive && $0.netID == id }) {
+            return applyHit(to: ducks[idx].hitbox)
+        }
+        if let idx = geckos.firstIndex(where: { !$0.scored && $0.netID == id }) {
+            return applyHit(to: geckos[idx].hitbox)
+        }
+        return false
+    }
+
+    func snapshot() -> HuntNetSnapshot {
+        var targets: [HuntNetTarget] = []
+        targets.reserveCapacity(ducks.count + geckos.count)
+        for d in ducks {
+            let q = d.entity.orientation(relativeTo: nil)
+            let p = d.entity.position(relativeTo: nil)
+            targets.append(HuntNetTarget(id: d.netID, kind: "duck", x: p.x, y: p.y, z: p.z,
+                                         qx: q.imag.x, qy: q.imag.y, qz: q.imag.z, qw: q.real,
+                                         alive: d.alive, scored: !d.alive, look: d.lookIndex))
+        }
+        for g in geckos {
+            let q = g.entity.orientation(relativeTo: nil)
+            let p = g.entity.position(relativeTo: nil)
+            targets.append(HuntNetTarget(id: g.netID, kind: "gecko", x: p.x, y: p.y, z: p.z,
+                                         qx: q.imag.x, qy: q.imag.y, qz: q.imag.z, qw: q.real,
+                                         alive: !g.scored, scored: g.scored, look: g.lookIndex))
+        }
+        return HuntNetSnapshot(wave: wave, kind: huntKind == .geckos ? "geckos" : "ducks", targets: targets, alive: aliveCount)
+    }
+
+    func applyReplicaSnapshot(_ snap: HuntNetSnapshot) {
+        guard replicaMode else { return }
+        wave = snap.wave
+        huntKind = snap.kind == "geckos" ? .geckos : .ducks
+        var seen = Set<Int>()
+        for t in snap.targets {
+            seen.insert(t.id)
+            let pos = SIMD3<Float>(t.x, t.y, t.z)
+            if t.kind == "duck" {
+                if let idx = ducks.firstIndex(where: { $0.netID == t.id }) {
+                    ducks[idx].replicaTarget = pos
+                    ducks[idx].alive = t.alive
+                    if !t.alive {
+                        ducks[idx].entity.removeFromParent()
+                    }
+                } else if t.alive {
+                    spawnReplicaDuck(id: t.id, look: t.look, at: pos)
+                }
+            } else {
+                if let idx = geckos.firstIndex(where: { $0.netID == t.id }) {
+                    geckos[idx].replicaTarget = pos
+                    geckos[idx].scored = t.scored
+                    if t.scored { geckos[idx].phase = .falling }
+                } else if t.alive {
+                    spawnReplicaGecko(id: t.id, look: t.look, at: pos)
+                }
+            }
+        }
+        ducks.removeAll { duck in
+            if !seen.contains(duck.netID) || !duck.alive {
+                duck.entity.removeFromParent()
+                return true
+            }
+            return false
+        }
+        geckos.removeAll { gecko in
+            if !seen.contains(gecko.netID) {
+                gecko.entity.removeFromParent()
+                return true
+            }
+            return false
+        }
+        refreshAliveCount()
+    }
+
+    private func updateReplica(dt: Float) {
+        let k = min(1, dt * 10)
+        for i in ducks.indices where ducks[i].alive {
+            let next = ducks[i].position + (ducks[i].replicaTarget - ducks[i].position) * k
+            ducks[i].position = next
+            ducks[i].entity.setPosition(next, relativeTo: nil)
+        }
+        for i in geckos.indices {
+            let next = geckos[i].position + (geckos[i].replicaTarget - geckos[i].position) * k
+            geckos[i].position = next
+            geckos[i].entity.setPosition(next, relativeTo: nil)
+        }
+        refreshAliveCount()
+    }
+
+    private func spawnReplicaDuck(id: Int, look: Int, at origin: SIMD3<Float>) {
+        let lookKind = duckLook(at: look)
+        let palette = Self.palette(for: lookKind)
+        let built = makeDuck(look: lookKind)
+        let scale = visualScale()
+        built.entity.scale = SIMD3<Float>(repeating: scale)
+        built.entity.setPosition(origin, relativeTo: nil)
+        root.addChild(built.entity)
+        ducks.append(Duck(netID: id, lookIndex: look, entity: built.entity, leftWing: built.left, rightWing: built.right,
+                          hitbox: built.hitbox, position: origin, velocity: .zero, wanderTheta: 0, wanderPhi: 0,
+                          orbitSign: 1, preferredHeight: origin.y, flap: 0, bank: 0, alive: true,
+                          radius: 0.11 * scale, color: palette.pop, probeAge: 0, avoid: .zero, replicaTarget: origin))
+    }
+
+    private func spawnReplicaGecko(id: Int, look: Int, at origin: SIMD3<Float>) {
+        let mats = geckoMaterials[abs(look) % geckoMaterials.count]
+        let built = makeGecko(materials: mats)
+        let scale = visualScale()
+        built.entity.scale = SIMD3<Float>(repeating: scale)
+        built.entity.setPosition(origin, relativeTo: nil)
+        root.addChild(built.entity)
+        geckos.append(Gecko(netID: id, lookIndex: look, entity: built.entity, hitbox: built.hitbox, position: origin,
+                            velocity: .zero, wallPoint: origin, wallNormal: SIMD3<Float>(0, 0, 1), jumpStart: origin,
+                            jumpEnd: origin, jumpEndNormal: SIMD3<Float>(0, 0, 1), jumpAge: 0, jumpDuration: 0.6,
+                            jumpArc: 0.28, pause: 1, phase: .cling, scored: false, radius: 0.10 * scale,
+                            color: mats.pop, crawl: 0, replicaTarget: origin))
     }
 
     // MARK: - Ducks
@@ -645,7 +814,11 @@ final class DuckHuntController {
         let orbit: Float = (index % 2 == 0) ? 1 : -1
         var vel = SIMD3<Float>(orbit, Float.random(in: -0.08...0.08), Float.random(in: -0.4...0.4))
         vel = GameMath.safeNormalize(vel, fallback: SIMD3<Float>(1, 0, 0)) * 1.15
-        ducks.append(Duck(entity: built.entity,
+        let netID = nextNetID
+        nextNetID += 1
+        ducks.append(Duck(netID: netID,
+                          lookIndex: max(0, colorIndex - 1),
+                          entity: built.entity,
                           leftWing: built.left,
                           rightWing: built.right,
                           hitbox: built.hitbox,
@@ -661,7 +834,8 @@ final class DuckHuntController {
                           radius: 0.11 * scale,
                           color: palette.pop,
                           probeAge: Float(index) * 0.03,
-                          avoid: .zero))
+                          avoid: .zero,
+                          replicaTarget: origin))
     }
 
     private func spawnGecko(index: Int, player: SIMD3<Float>) {
@@ -676,7 +850,11 @@ final class DuckHuntController {
         built.entity.setPosition(pos, relativeTo: nil)
         built.entity.setOrientation(orientationOnWall(normal: n, tangent: wallTangent(normal: n, seed: Float(index))), relativeTo: nil)
         root.addChild(built.entity)
-        geckos.append(Gecko(entity: built.entity,
+        let netID = nextNetID
+        nextNetID += 1
+        geckos.append(Gecko(netID: netID,
+                            lookIndex: index,
+                            entity: built.entity,
                             hitbox: built.hitbox,
                             position: pos,
                             velocity: .zero,
@@ -693,7 +871,8 @@ final class DuckHuntController {
                             scored: false,
                             radius: 0.10 * scale,
                             color: mats.pop,
-                            crawl: Float.random(in: 0...6)))
+                            crawl: Float.random(in: 0...6),
+                            replicaTarget: pos))
     }
 
     private func randomFlightPoint(player: SIMD3<Float>, index: Int) -> SIMD3<Float> {

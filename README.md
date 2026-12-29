@@ -1,16 +1,17 @@
 # LiDAR Airsoft (iOS 17+)
 
-Real-house LiDAR bow game: scan a room or long hallway, save or load an `ARWorldMap`, then play 1v1 Soldier, 1v1 Sniper, Mirage Test, Duck Hunt, or Geckos. The player weapon is the paint-tipped bow. The default opponent is a small toy soldier.
+Real-house LiDAR bow game: scan a room or long hallway, save or load an `ARWorldMap`, then play 1v1 Soldier, 1v1 Sniper, Mirage Test, Duck Hunt, Geckos, or same-room Local Co-op. The player weapon is the paint-tipped bow. The default opponent is a small toy soldier.
 
 ## Build on Codemagic
 1. Push this folder to a GitHub repo and add it in Codemagic.
 2. Start the **LiDARAirsoft unsigned IPA** workflow (`codemagic.yaml`, `mac_mini_m2`, Xcode latest, XcodeGen).
 3. Download the artifact `build/LiDARAirsoft-unsigned.ipa` and sideload it with Sideloadly.
+4. For TestFlight, start **LiDARAirsoft App Store / TestFlight**. That workflow uses the Codemagic App Store Connect integration named `codemagic` and signs `com.drewfelldown.lidarairsoft` for upload.
 
 `project.yml` intentionally has no `info:` block under the target so XcodeGen does not overwrite `LiDARAirsoft/Info.plist` (which holds the camera and motion usage descriptions).
 
 ## How to play
-- Start on the Main Menu over the live AR view. Pick **1v1 Soldier**, **1v1 Sniper**, **Mirage Test**, **Duck Hunt**, or **Geckos**, or tap **Map Area (Scan Room)** first. Tap **MENU** for the Start Menu.
+- Start on the Main Menu over the live AR view. Pick **1v1 Soldier**, **1v1 Sniper**, **Mirage Test**, **Duck Hunt**, or **Geckos**, or tap **Map Area (Scan Room)** first. Tap **LOCAL CO-OP** next to the modes to host or join a same-room lobby. Tap **MENU** for the Start Menu.
 - Walk the room or hallway (about 20–25 m) so LiDAR maps walls, floor, and cover. **Room Scan Coverage** tracks floor/wall progress. **Save Map** stays available anytime and writes both the `ARWorldMap` and the room mesh (`saved_world_map.arworldmap` + `saved_room_mesh.json`). **Load Map** restores tracking and the saved room immediately. **PLAY** unlocks when the scan or loaded map is ready.
 - Portrait and landscape are both supported.
 - Hold anywhere on the play view to draw the bow, then release to fire. Headshots show a gold **HEADSHOT!** Real-wall occlusion and line of sight stay on.
@@ -25,3 +26,4 @@ Real-house LiDAR bow game: scan a room or long hallway, save or load an `ARWorld
 - Settings still expose bot size, difficulty, mesh, ricochet, sound, and Mirage timers. The Mod Menu **FOV** slider (45°–105°, default 75°) updates the 3rd-person Mirage camera immediately. In AR / Duck Hunt it does not change AR tracking; it tunes distant duck size and spawn distance instead.
 - The Mod Menu **Range Feel** slider defaults to **100 m**. **Real** remains the minimum and keeps today's room-scale bow ballistics. From 100 m–1000 m the arrow stays at full speed. The shot feels long-range by world scaling: the arrow shrinks as it flies, and drop/arc are computed at the virtual distance with Apollo's Arc numbers (245 m/s, 30 m/s², 3.0x flight fast-forward) then mapped back into the scanned room. Aim stays on the crosshair with no assist. **Copy Settings** copies the current values; **Reset Defaults** restores the defaults, including Range Feel 100 m.
 - **Room Scan Coverage** is a weighted combo of the real floor and wall coverage and never reads higher than those surfaces support. READY / green requires that true number to reach about 88%. Save Map / Load Map / mesh baking are unchanged.
+- **Local Co-op** is a drop-in `LocalConnect/` cartridge. Host shows a 5-character code (`EZV2L`-style, no ambiguous letters). Friends tap Join and type the code. Up to 5 players. Host Start sends the room `ARWorldMap` (and mesh when available). Joiners see **Look around to sync the room** until ARKit relocalizes. NearbyInteraction tokens travel over MultipeerConnectivity, same pattern as RoomPulse, and each friend gets a small AR marker. Host is authoritative for Duck Hunt and Geckos. Solo modes are unchanged when you are not in a lobby. First launch asks for Local Network, Bluetooth, and Nearby Interaction.

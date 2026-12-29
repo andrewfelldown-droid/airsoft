@@ -51,7 +51,9 @@ struct ContentView: View {
 
                 switch engine.phase {
                 case .mainMenu:
-                    MainMenuOverlay(engine: engine, portrait: portrait, accent: accent, onOpenStartMenu: { showStartMenu = true })
+                    MainMenuOverlay(engine: engine, portrait: portrait, accent: accent, onOpenStartMenu: { showStartMenu = true }, onOpenLocalCoop: {
+                        engine.coop.openLobbyUI()
+                    })
                         .padding(.top, max(8, insets.top))
                         .padding(.bottom, max(8, insets.bottom))
                         .padding(.horizontal, portrait ? 14 : 22)
@@ -91,6 +93,22 @@ struct ContentView: View {
                 if showModMenu {
                     ModMenuOverlay(settings: engine.settings, accent: accent) {
                         showModMenu = false
+                    }
+                }
+
+                if engine.coop.showLobby {
+                    LocalConnectLobbyView(coop: engine.coop, accent: accent) {
+                        engine.coop.closeLobbyUI()
+                    }
+                }
+
+                if engine.coop.showSyncOverlay {
+                    LocalConnectSyncOverlay(text: engine.coop.syncText)
+                }
+
+                if engine.coop.showScores {
+                    LocalConnectScoreOverlay(rows: engine.coop.scoreRows, accent: accent) {
+                        engine.coop.leaveLobby()
                     }
                 }
             }
@@ -412,6 +430,7 @@ struct MainMenuOverlay: View {
     let portrait: Bool
     let accent: Color
     var onOpenStartMenu: () -> Void
+    var onOpenLocalCoop: () -> Void
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -473,6 +492,27 @@ struct MainMenuOverlay: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
                     .background(accent, in: Capsule())
+            }
+
+            Button(action: onOpenLocalCoop) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Image(systemName: "person.3.fill")
+                        .font(.system(size: 20, weight: .bold))
+                    Text("LOCAL CO-OP")
+                        .font(.system(size: 13, weight: .black, design: .rounded))
+                    Text("Same-room PvE. Host a 5-character code or join friends. Duck Hunt and Geckos.")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.78))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: portrait ? 92 : 100, alignment: .topLeading)
+                .padding(12)
+                .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(engine.coop.isActive ? accent : Color.white.opacity(0.16), lineWidth: 1.5)
+                )
             }
 
             HStack {
