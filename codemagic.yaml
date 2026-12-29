@@ -59,7 +59,7 @@ workflows:
       xcode: latest
       ios_signing:
         distribution_type: app_store
-        bundle_identifier: com.drewfelldown.lidarairsoft
+        bundle_identifier: com.drewfelldown.lidarairsoft.95LV33FHT5
     scripts:
       - name: Install XcodeGen
         script: brew install xcodegen
