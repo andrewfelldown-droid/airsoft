@@ -41,7 +41,7 @@ enum PlayMode: String, CaseIterable, Identifiable, Codable {
         case .soldier: return "Fight the toy soldier, or double-tap left to drop into a tiny 3rd-person Mirage."
         case .sniper: return "Hunt the 6-inch sniper, or throw a Mirage Grenade and fight small."
         case .mirage: return "Throw a 6-inch fighter, then flip, wall-run, and stop-to-fire in 3rd-person."
-        case .duckHunt: return "Knock ducks out of the scanned volume, or go tiny with a Mirage Grenade."
+        case .duckHunt: return "Circle-shoot wandering ducks and wall-jumping geckos, or go tiny with a Mirage Grenade."
         }
     }
 
@@ -354,6 +354,7 @@ final class GameSettings: ObservableObject {
     @Published var invertRightStick: Bool = false
     @Published var duckScale: Float = GameSettings.defaultDuckScale
     @Published var fieldOfView: Float = GameSettings.defaultFOV
+    @Published var rangeFeel: Float = GameSettings.defaultRangeFeel
 
     static let minBotHeight: Float = 0.15
     static let maxBotHeight: Float = 1.85
@@ -370,8 +371,39 @@ final class GameSettings: ObservableObject {
     static let minFOV: Float = 45
     static let maxFOV: Float = 105
     static let defaultFOV: Float = 75
+    /// 0 = Real (today's room-scale arrow). Then 100 m ... 1000 m.
+    static let minRangeFeel: Float = 0
+    static let maxRangeFeel: Float = 1000
+    static let defaultRangeFeel: Float = 0
+    static let rangeFeelStep: Float = 100
 
     var mirageDurationIsUnlimited: Bool { mirageDuration >= Self.maxMirageDuration + 0.5 }
+
+    var rangeFeelIsReal: Bool { rangeFeel < 50 }
+
+    var rangeFeelLabel: String {
+        if rangeFeelIsReal { return "Real" }
+        return String(format: "%.0f m", Double(GameSettings.snappedRangeFeel(rangeFeel)))
+    }
+
+    static func snappedRangeFeel(_ value: Float) -> Float {
+        let clamped = GameMath.clamp(value, minRangeFeel, maxRangeFeel)
+        if clamped < 50 { return minRangeFeel }
+        let stepped = (clamped / rangeFeelStep).rounded() * rangeFeelStep
+        return GameMath.clamp(stepped, 100, maxRangeFeel)
+    }
+
+    func copyModMenuSettings() -> String {
+        let duck = String(format: "%.2fx", Double(duckScale))
+        let fov = String(format: "%.0f°", Double(fieldOfView))
+        return "Duck Size: \(duck)\nFOV: \(fov)\nRange Feel: \(rangeFeelLabel)"
+    }
+
+    func resetModMenuDefaults() {
+        duckScale = Self.defaultDuckScale
+        fieldOfView = Self.defaultFOV
+        rangeFeel = Self.defaultRangeFeel
+    }
 }
 
 // MARK: - Math helpers

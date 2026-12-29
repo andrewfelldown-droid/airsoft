@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct BotEditorSheet: View {
     @ObservedObject var settings: GameSettings
@@ -131,10 +132,28 @@ struct BotEditorSheet: View {
                            in: GameSettings.minFOV...GameSettings.maxFOV,
                            step: 1)
                     .tint(accent)
+                    HStack {
+                        Text("Range Feel")
+                        Spacer()
+                        Text(settings.rangeFeelLabel)
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: Binding(
+                        get: { settings.rangeFeel },
+                        set: { settings.rangeFeel = GameSettings.snappedRangeFeel($0) }
+                    ), in: GameSettings.minRangeFeel...GameSettings.maxRangeFeel, step: GameSettings.rangeFeelStep)
+                    .tint(accent)
+                    Button("Copy Settings") {
+                        UIPasteboard.general.string = settings.copyModMenuSettings()
+                    }
+                    Button("Reset Defaults") {
+                        settings.resetModMenuDefaults()
+                    }
                 } header: {
                     Text("Mod Menu")
                 } footer: {
-                    Text("Duck Size scales current and newly spawned ducks. FOV updates the Mirage 3rd-person camera live. AR passthrough keeps the real camera FOV; in Duck Hunt the same slider changes distant duck size and flight distance.")
+                    Text("Duck Size scales current ducks and geckos. FOV updates the Mirage 3rd-person camera live. AR passthrough keeps the real camera FOV; in Duck Hunt the same slider changes distant target size and flight distance. Range Feel defaults to Real. Raise it to 100 m–1000 m to stretch arrow time-of-flight, arc, and drop as if the shot were that far, mapped back into the room. Crosshair aim stays true.")
                 }
 
                 Section("Feedback") {

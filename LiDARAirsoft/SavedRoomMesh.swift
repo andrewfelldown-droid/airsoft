@@ -439,6 +439,46 @@ final class SavedRoomMeshCollider {
         return nearestHit(origin: origin, direction: SIMD3<Float>(0, -1, 0), length: up + depth)?.point
     }
 
+    /// Cheap strided wall samples for gecko cling points. Not used every frame.
+    func sampleWallSpots(limit: Int = 36) -> [(point: SIMD3<Float>, normal: SIMD3<Float>)] {
+        var spots: [(point: SIMD3<Float>, normal: SIMD3<Float>)] = []
+        spots.reserveCapacity(limit)
+        guard !chunks.isEmpty, limit > 0 else { return spots }
+        for chunk in chunks {
+            let faces = chunk.triangleCount
+            guard faces > 0 else { continue }
+            let strideN = max(1, faces / 28)
+            let matrix = chunk.matrix
+            var f = 0
+            while f < faces && spots.count < limit {
+                let base = f * 3
+                guard base + 2 < chunk.indices.count else { break }
+                let classifiedWall = chunk.classifications.count > f && chunk.classifications[f] == 1
+                let i0 = Int(chunk.indices[base])
+                let i1 = Int(chunk.indices[base + 1])
+                let i2 = Int(chunk.indices[base + 2])
+                if let a = SavedRoomMeshStore.worldVertex(chunk, index: i0, matrix: matrix),
+                   let b = SavedRoomMeshStore.worldVertex(chunk, index: i1, matrix: matrix),
+                   let c = SavedRoomMeshStore.worldVertex(chunk, index: i2, matrix: matrix) {
+                    let nRaw = simd_cross(b - a, c - a)
+                    let len = simd_length(nRaw)
+                    if len > 1e-5 {
+                        let n = nRaw / len
+                        if classifiedWall || abs(n.y) < 0.42 {
+                            let p = (a + b + c) / 3
+                            if GameMath.isFinite(p) {
+                                spots.append((p, n.y > 0.15 ? n : SIMD3<Float>(n.x, 0, n.z)))
+                            }
+                        }
+                    }
+                }
+                f += strideN
+            }
+            if spots.count >= limit { break }
+        }
+        return spots
+    }
+
     private func rebuildBounds() {
         bounds = chunks.map { chunk in
             let matrix = chunk.matrix

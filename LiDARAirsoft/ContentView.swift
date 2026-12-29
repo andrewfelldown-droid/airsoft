@@ -1,6 +1,7 @@
 import SwiftUI
 import RealityKit
 import ARKit
+import UIKit
 import simd
 
 struct ARViewport: UIViewRepresentable {
@@ -800,10 +801,28 @@ struct PlaySettingsSheet: View {
                            in: GameSettings.minFOV...GameSettings.maxFOV,
                            step: 1)
                         .tint(accent)
+                    HStack {
+                        Text("Range Feel")
+                        Spacer()
+                        Text(settings.rangeFeelLabel)
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    Slider(value: Binding(
+                        get: { settings.rangeFeel },
+                        set: { settings.rangeFeel = GameSettings.snappedRangeFeel($0) }
+                    ), in: GameSettings.minRangeFeel...GameSettings.maxRangeFeel, step: GameSettings.rangeFeelStep)
+                        .tint(accent)
+                    Button("Copy Settings") {
+                        UIPasteboard.general.string = settings.copyModMenuSettings()
+                    }
+                    Button("Reset Defaults") {
+                        settings.resetModMenuDefaults()
+                    }
                 } header: {
                     Text("Mod Menu")
                 } footer: {
-                    Text("Duck Size scales flying ducks live. FOV changes the 3rd-person Mirage camera immediately. In AR and Duck Hunt, FOV leaves tracking alone and instead tunes distant target size and spawn distance so a wider FOV feels farther away.")
+                    Text("Duck Size scales flying ducks and geckos live. FOV changes the 3rd-person Mirage camera immediately. In AR and Duck Hunt, FOV leaves tracking alone and instead tunes distant target size and spawn distance. Range Feel stays Real until you raise it; 100 m–1000 m maps a long-range arrow arc back into the room. Aim stays on the crosshair with no assist.")
                 }
 
                 Section("Bot Size") {

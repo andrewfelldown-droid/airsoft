@@ -22,6 +22,7 @@ struct BB {
     var damage: Int
     var gravity: Float
     var hopUp: Float
+    var maxAge: Float
     var visual: Entity?
 }
 
@@ -42,6 +43,8 @@ final class BallisticsSystem {
     let arrowRoot = AnchorEntity(world: SIMD3<Float>(repeating: 0))
 
     var maxBounces: Int = 1
+    /// 0 = Real room ballistics. 100...1000 maps a virtual long-range shot back into the room.
+    var rangeFeelMeters: Float = GameSettings.defaultRangeFeel
     var isBotEntity: ((Entity) -> Bool)?
     var isTargetEntity: ((Entity) -> Bool)?
     var onBotHit: ((Int, Bool) -> Void)?
@@ -158,11 +161,17 @@ final class BallisticsSystem {
             color = Palette.botPaint(at: botPaintIndex)
             botPaintIndex += 1
         }
-        let gravity: Float
+        var gravity: Float
         let hop: Float
+        var launchSpeed = max(1, speed)
+        var arrowMaxAge = maxLife
         if isArrow {
             gravity = gravityOverride ?? WeaponKind.bowGravity(draw: draw)
             hop = 0
+            let ranged = rangedArrowLaunch(origin: origin, direction: dir, speed: launchSpeed, gravity: gravity)
+            launchSpeed = ranged.speed
+            gravity = ranged.gravity
+            arrowMaxAge = ranged.maxAge
         } else if isSlingshot {
             gravity = -9.8
             hop = 0
@@ -184,8 +193,28 @@ final class BallisticsSystem {
             head.name = "fx"
             addFX(head, life: isSlingshot ? 0.12 : 0.07, velocity: dir * speed, shrink: false)
         }
-        let bb = BB(position: origin, velocity: dir * max(1, speed), bounces: 0, age: 0, owner: owner, alive: true, color: color, isArrow: isArrow, isSlingshot: isSlingshot, damage: damage, gravity: gravity, hopUp: hop, visual: visual)
+        let bb = BB(position: origin, velocity: dir * launchSpeed, bounces: 0, age: 0, owner: owner, alive: true, color: color, isArrow: isArrow, isSlingshot: isSlingshot, damage: damage, gravity: gravity, hopUp: hop, maxAge: arrowMaxAge, visual: visual)
         bbs.append(bb)
+    }
+
+    /// Real keeps today's launch. Above Real, simulate the same arrow at the virtual
+    /// distance, then scale speed, gravity, and lifetime so that trajectory fits the room.
+    private func rangedArrowLaunch(origin: SIMD3<Float>, direction: SIMD3<Float>, speed: Float, gravity: Float) -> (speed: Float, gravity: Float, maxAge: Float) {
+        let feel = GameSettings.snappedRangeFeel(rangeFeelMeters)
+        if feel < 50 {
+            return (speed, gravity, maxLife)
+        }
+        var roomDist: Float = 4.0
+        if let hit = nearestWorldHit(origin: origin, direction: direction, length: ScanRange.aimCast) {
+            roomDist = hit.distance
+        }
+        roomDist = GameMath.clamp(roomDist, 1.4, 12)
+        let scale = roomDist / feel
+        let mappedSpeed = max(0.08, speed * scale)
+        let mappedGravity = gravity * scale
+        let virtualTOF = feel / max(1, speed)
+        let mappedAge = GameMath.clamp(virtualTOF + 1.6, maxLife, 56)
+        return (mappedSpeed, mappedGravity, mappedAge)
     }
 
     func muzzleFlash(at p: SIMD3<Float>, color: UIColor) {
@@ -336,7 +365,7 @@ final class BallisticsSystem {
         for _ in 0..<steps {
             if !bb.alive { break }
             bb.age += sdt
-            if bb.age > maxLife {
+            if bb.age > bb.maxAge {
                 bb.alive = false
                 break
             }
