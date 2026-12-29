@@ -286,17 +286,12 @@ enum RoomScanBaker {
         let wallPercent = min(100, Int((Float(wallCells.count) / Float(expectedWall) * 100).rounded()))
         let ceilingPercent = min(100, Int((Float(ceilingCells.count) / Float(expectedCeiling) * 100).rounded()))
 
-        let walkScore = min(1, walkPathLength / 14)
-        let floorScore = min(1, Float(floorPercent) / 88)
-        let wallScore = min(1, Float(wallPercent) / 86)
-        var overall = 0.40 * floorScore + 0.40 * wallScore + 0.20 * walkScore
-        if mappingMapped { overall = min(1, overall + 0.04) }
-        let overallPercent = Int((overall * 100).rounded())
-        let ready = overallPercent >= Self.readyCoverage
-            && floorPercent >= 78
-            && wallPercent >= 74
-            && walkPathLength >= 9
-            && bakedTriangles >= 1800
+        _ = walkPathLength
+        _ = mappingMapped
+        let blended = 0.55 * Float(floorPercent) + 0.45 * Float(wallPercent)
+        let supportCap = Float(max(floorPercent, wallPercent))
+        let overallPercent = min(100, Int(min(blended, supportCap).rounded()))
+        let ready = overallPercent >= 88
 
         return RoomScanCoverage(
             triangleCount: bakedTriangles,

@@ -3,7 +3,12 @@ import UIKit
 import RealityKit
 import simd
 
-/// Procedural ducks and geckos that hunt inside the scanned room / hallway volume.
+enum HuntKind {
+    case ducks
+    case geckos
+}
+
+/// Procedural ducks or geckos that hunt inside the scanned room / hallway volume.
 final class DuckHuntController {
     let root = Entity()
 
@@ -113,6 +118,7 @@ final class DuckHuntController {
     private var volumeAge: Float = 99
     private var wallRefreshAge: Float = 99
     private var probeBudget: Int = 0
+    private var huntKind: HuntKind = .ducks
     private let meshes = DuckMeshCache()
     private let geckoMeshes = GeckoMeshCache()
     private var materialsByLook: [DuckLook: DuckMaterialSet] = [:]
@@ -154,6 +160,11 @@ final class DuckHuntController {
     var isRunning: Bool { running }
 
     func start() {
+        start(kind: .ducks)
+    }
+
+    func start(kind: HuntKind) {
+        huntKind = kind
         running = true
         root.isEnabled = true
         wave = 1
@@ -271,15 +282,20 @@ final class DuckHuntController {
         if dt <= 0 { return }
         probeBudget = 42
         refreshVolumeIfNeeded(dt: dt, player: playerPosition)
-        refreshWallsIfNeeded(dt: dt, player: playerPosition)
+        if huntKind == .geckos {
+            refreshWallsIfNeeded(dt: dt, player: playerPosition)
+        }
 
         if awaitingFirstWave {
             awaitingFirstWave = false
             spawnWave(around: playerPosition)
         }
 
-        updateDucks(dt: dt, player: playerPosition)
-        updateGeckos(dt: dt, player: playerPosition)
+        if huntKind == .ducks {
+            updateDucks(dt: dt, player: playerPosition)
+        } else {
+            updateGeckos(dt: dt, player: playerPosition)
+        }
         ducks.removeAll { !$0.alive }
         geckos.removeAll { gecko in
             if gecko.phase == .falling && gecko.scored {
@@ -587,20 +603,26 @@ final class DuckHuntController {
     // MARK: - Spawning
 
     private func spawnWave(around player: SIMD3<Float>? = nil) {
+        for d in ducks { d.entity.removeFromParent() }
+        ducks.removeAll()
         for g in geckos { g.entity.removeFromParent() }
         geckos.removeAll()
-        let duckCount = min(7, 3 + wave)
-        let geckoCount = min(4, 1 + wave / 2)
         let playerPos = player ?? SIMD3<Float>(0, 1.4, 0)
-        probeBudget = 48
+        probeBudget = 64
         refreshVolumeIfNeeded(dt: 1, player: playerPos)
-        refreshWallCache(player: playerPos)
-        onWaveStart?(wave, duckCount + geckoCount)
-        for i in 0..<duckCount {
-            spawnDuck(index: i, player: playerPos)
-        }
-        for i in 0..<geckoCount {
-            spawnGecko(index: i, player: playerPos)
+        if huntKind == .geckos {
+            refreshWallCache(player: playerPos)
+            let geckoCount = min(8, 4 + wave)
+            onWaveStart?(wave, geckoCount)
+            for i in 0..<geckoCount {
+                spawnGecko(index: i, player: playerPos)
+            }
+        } else {
+            let duckCount = min(7, 3 + wave)
+            onWaveStart?(wave, duckCount)
+            for i in 0..<duckCount {
+                spawnDuck(index: i, player: playerPos)
+            }
         }
         refreshAliveCount()
     }
@@ -702,6 +724,38 @@ final class DuckHuntController {
         return WallSpot(point: p, normal: -dir)
     }
 
+    /// Always-available cling points on the scanned / fallback room bounds so geckos spawn even when wall classification is thin.
+    private func roomBoundsWallSpots(player: SIMD3<Float>) -> [WallSpot] {
+        var spots: [WallSpot] = []
+        let minB = volume.valid ? volume.minB : player + SIMD3<Float>(-2.6, -1.35, -2.6)
+        let maxB = volume.valid ? volume.maxB : player + SIMD3<Float>(2.6, 1.1, 2.6)
+        let floorY = volume.valid ? volume.floorY : player.y - 1.35
+        let heights: [Float] = [0.55, 1.05, 1.50]
+        let faces: [(SIMD3<Float>, SIMD3<Float>)] = [
+            (SIMD3<Float>(minB.x + 0.08, 0, (minB.z + maxB.z) * 0.5), SIMD3<Float>(1, 0, 0)),
+            (SIMD3<Float>(maxB.x - 0.08, 0, (minB.z + maxB.z) * 0.5), SIMD3<Float>(-1, 0, 0)),
+            (SIMD3<Float>((minB.x + maxB.x) * 0.5, 0, minB.z + 0.08), SIMD3<Float>(0, 0, 1)),
+            (SIMD3<Float>((minB.x + maxB.x) * 0.5, 0, maxB.z - 0.08), SIMD3<Float>(0, 0, -1))
+        ]
+        let xOffsets: [Float] = [-0.7, 0, 0.7]
+        for h in heights {
+            let y = floorY + h
+            for face in faces {
+                for o in xOffsets {
+                    var p = face.0
+                    p.y = y
+                    if abs(face.1.x) > 0.5 {
+                        p.z += o
+                    } else {
+                        p.x += o
+                    }
+                    spots.append(WallSpot(point: p, normal: face.1))
+                }
+            }
+        }
+        return spots
+    }
+
     // MARK: - Volume / probes
 
     private func refreshVolumeIfNeeded(dt: Float, player: SIMD3<Float>) {
@@ -765,8 +819,11 @@ final class DuckHuntController {
                 }
             }
         }
+        if spots.count < 8 {
+            spots.append(contentsOf: roomBoundsWallSpots(player: player))
+        }
         if spots.isEmpty {
-            for i in 0..<6 {
+            for i in 0..<8 {
                 spots.append(fallbackWallSpot(player: player, index: i))
             }
         }

@@ -324,21 +324,24 @@ enum SavedRoomMeshStore {
             ceilingPercent = 0
         }
 
-        let triScore = min(1, Float(triangles) / 8000)
-        let floorScore = min(1, Float(floorPercent) / 28)
-        let wallScore = min(1, Float(wallPercent) / 32)
-        var readiness = 0.30 * triScore + 0.38 * floorScore + 0.32 * wallScore
-        if mappingMapped { readiness = min(1, readiness + 0.08) }
-        let ready = triangles >= 3500 && floorPercent >= 18 && wallPercent >= 22 && readiness >= 0.82
+        _ = mappingMapped
+        let floor = min(100, floorPercent)
+        let wall = min(100, wallPercent)
+        // Room coverage is a weighted combo of the real floor and wall numbers.
+        // It never exceeds what those two surfaces support.
+        let blended = 0.55 * Float(floor) + 0.45 * Float(wall)
+        let supportCap = Float(max(floor, wall))
+        let overallPercent = min(100, Int(min(blended, supportCap).rounded()))
+        let ready = overallPercent >= 88
         return RoomScanCoverage(
             triangleCount: triangles,
             rawTriangleCount: triangles,
             bakedTriangleCount: triangles,
-            floorPercent: min(100, floorPercent),
-            wallPercent: min(100, wallPercent),
+            floorPercent: floor,
+            wallPercent: wall,
             ceilingPercent: min(100, ceilingPercent),
-            overallPercent: Int((readiness * 100).rounded()),
-            readinessPercent: Int((readiness * 100).rounded()),
+            overallPercent: overallPercent,
+            readinessPercent: overallPercent,
             readyToSave: ready
         )
     }

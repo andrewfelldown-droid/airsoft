@@ -15,6 +15,7 @@ enum PlayMode: String, CaseIterable, Identifiable, Codable {
     case sniper
     case mirage
     case duckHunt
+    case geckos
 
     var id: String { rawValue }
 
@@ -24,6 +25,7 @@ enum PlayMode: String, CaseIterable, Identifiable, Codable {
         case .sniper: return "1v1 Sniper"
         case .mirage: return "Mirage Test"
         case .duckHunt: return "Duck Hunt"
+        case .geckos: return "Geckos"
         }
     }
 
@@ -33,6 +35,7 @@ enum PlayMode: String, CaseIterable, Identifiable, Codable {
         case .sniper: return "SNIPER"
         case .mirage: return "MIRAGE"
         case .duckHunt: return "DUCKS"
+        case .geckos: return "GECKOS"
         }
     }
 
@@ -41,7 +44,8 @@ enum PlayMode: String, CaseIterable, Identifiable, Codable {
         case .soldier: return "Fight the toy soldier, or double-tap left to drop into a tiny 3rd-person Mirage."
         case .sniper: return "Hunt the 6-inch sniper, or throw a Mirage Grenade and fight small."
         case .mirage: return "Throw a 6-inch fighter, then flip, wall-run, and stop-to-fire in 3rd-person."
-        case .duckHunt: return "Circle-shoot wandering ducks and wall-jumping geckos, or go tiny with a Mirage Grenade."
+        case .duckHunt: return "Circle-shoot wandering ducks around the scanned room, or go tiny with a Mirage Grenade."
+        case .geckos: return "Shoot wall-clinging geckos that jump in arcs from wall to wall until every gecko is down."
         }
     }
 
@@ -51,14 +55,23 @@ enum PlayMode: String, CaseIterable, Identifiable, Codable {
         case .sniper: return "scope"
         case .mirage: return "sparkles"
         case .duckHunt: return "bird.fill"
+        case .geckos: return "lizard.fill"
         }
     }
 
     var usesBot: Bool { self == .soldier || self == .sniper || self == .mirage }
 
+    var isHuntMode: Bool { self == .duckHunt || self == .geckos }
+
     var supportsMirageGrenade: Bool {
-        self == .soldier || self == .sniper || self == .duckHunt || self == .mirage
+        self == .soldier || self == .sniper || self == .duckHunt || self == .geckos || self == .mirage
     }
+}
+
+/// Isolated release switch for the floating MOD overlay. Flip to true to hide
+/// the overlay without moving any main HUD button.
+enum AppReleaseFlags {
+    static let RELEASE_HIDE_MOD = false
 }
 
 enum BotCombatRole: String {
@@ -394,15 +407,49 @@ final class GameSettings: ObservableObject {
     }
 
     func copyModMenuSettings() -> String {
+        copyAllSettings()
+    }
+
+    func copyAllSettings() -> String {
         let duck = String(format: "%.2fx", Double(duckScale))
         let fov = String(format: "%.0f°", Double(fieldOfView))
-        return "Duck Size: \(duck)\nFOV: \(fov)\nRange Feel: \(rangeFeelLabel)"
+        let bot = String(format: "%.2f m", Double(botHeight))
+        let duration = mirageDurationIsUnlimited ? "Unlimited" : String(format: "%.0fs", Double(mirageDuration))
+        return """
+        Duck Size: \(duck)
+        FOV: \(fov)
+        Range Feel: \(rangeFeelLabel)
+        Bot Size: \(bot)
+        Difficulty: \(difficulty.title)
+        Bot Weapon: \(botWeapon.botTitle)
+        Playstyle: \(playstyle.title)
+        Rules: \(rules.title)
+        Ricochet Bounces: \(maxBounces)
+        Health Regen: \(healthRegen ? "On" : "Off")
+        Mirage Cooldown: \(String(format: "%.0fs", Double(mirageCooldown)))
+        Mirage Duration: \(duration)
+        Invert Right Stick: \(invertRightStick ? "On" : "Off")
+        Sound: \(soundOn ? "On" : "Off")
+        Haptics: \(hapticsOn ? "On" : "Off")
+        """
     }
 
     func resetModMenuDefaults() {
         duckScale = Self.defaultDuckScale
         fieldOfView = Self.defaultFOV
         rangeFeel = Self.defaultRangeFeel
+        botHeight = Self.defaultToyHeight
+        difficulty = .tactical
+        botWeapon = .carbine
+        playstyle = .balanced
+        rules = .threeHit
+        maxBounces = 1
+        healthRegen = true
+        mirageCooldown = 8
+        mirageDuration = 20
+        invertRightStick = false
+        soundOn = true
+        hapticsOn = true
     }
 }
 
