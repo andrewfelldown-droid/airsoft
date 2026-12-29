@@ -6,6 +6,7 @@ Real-house LiDAR bow game: scan a room or long hallway, save or load an `ARWorld
 1. Push this folder to a GitHub repo and add it in Codemagic.
 2. Start the **LiDARAirsoft unsigned IPA** workflow (`codemagic.yaml`, `mac_mini_m2`, Xcode latest, XcodeGen).
 3. Download the artifact `build/LiDARAirsoft-unsigned.ipa` and sideload it with Sideloadly.
+4. For TestFlight, start **LiDARAirsoft App Store / TestFlight**. That workflow uses the Codemagic App Store Connect integration named `codemagic` and signs `com.drewfelldown.lidarairsoft` for upload.
 
 `project.yml` intentionally has no `info:` block under the target so XcodeGen does not overwrite `LiDARAirsoft/Info.plist` (which holds the camera and motion usage descriptions).
 
