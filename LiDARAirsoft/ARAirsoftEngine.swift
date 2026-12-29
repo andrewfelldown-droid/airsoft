@@ -212,7 +212,12 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
         ducks.candidatePoints = { [weak self] in self?.floorCandidates() ?? [] }
         ducks.surfaceBelow = { [weak self] p in self?.surfaceBelowFallback(p, up: 0.4, depth: 3.0) }
+        ducks.ceilingAbove = { [weak self] p in self?.ceilingAboveFallback(p) }
         ducks.lineOfSight = { [weak self] a, b in self?.lineOfSightFallback(from: a, to: b) ?? true }
+        ducks.worldHit = { [weak self] origin, direction, length in
+            self?.duckWorldHit(origin: origin, direction: direction, length: length)
+        }
+        ducks.wallSpotsProvider = { [weak self] in self?.duckWallSpots() ?? [] }
         ducks.onPop = { [weak self] p, color in
             self?.ballistics.paintBurst(at: p, color: color)
             self?.sound.play(.duckHit)
@@ -252,6 +257,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             self.applyFieldOfView(fov)
             self.ducks.applyTuning(scale: self.settings.duckScale, fov: fov)
         }.store(in: &settingsSubs)
+        settings.$rangeFeel.sink { [weak self] feel in
+            self?.ballistics.rangeFeelMeters = GameSettings.snappedRangeFeel(feel)
+        }.store(in: &settingsSubs)
         settings.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &settingsSubs)
@@ -264,6 +272,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         refreshSavedMapFlag()
         mirage.invertRightStick = settings.invertRightStick
         ducks.applyTuning(scale: settings.duckScale, fov: settings.fieldOfView)
+        ballistics.rangeFeelMeters = GameSettings.snappedRangeFeel(settings.rangeFeel)
         applyFieldOfView(settings.fieldOfView)
         playerWeapon = .bow
         ammo = WeaponKind.bow.magazineSize
@@ -1104,7 +1113,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             botPlaced = false
             ducks.start()
             wave = ducks.wave
-            statusText = "Ducks incoming"
+            statusText = "Ducks and geckos incoming"
         }
     }
 
@@ -1266,7 +1275,14 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             sound.play(.bankShot)
         } else {
             hitmarker = .hit
-            if popped { showCallout(duckStreak >= 3 ? "STREAK ×\(duckStreak)" : "QUACK!") }
+            if popped {
+                let gecko = entity.name == "gecko-hitbox" || entity.name == "gecko" || entity.parent?.name == "gecko"
+                if duckStreak >= 3 {
+                    showCallout("STREAK ×\(duckStreak)")
+                } else {
+                    showCallout(gecko ? "GECKO!" : "QUACK!")
+                }
+            }
         }
         hitmarkerTimer = 0.35
     }
@@ -1823,6 +1839,89 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             if dist <= length + 0.05 { return p }
         }
         return nil
+    }
+
+    private var duckSavedMeshProbeBudget = 0
+    private var lastDuckProbeReset: Float = -1
+
+    /// Live scene raycast first; saved-mesh triangle walks stay on a small per-frame budget.
+    private func duckWorldHit(origin: SIMD3<Float>, direction: SIMD3<Float>, length: Float) -> (point: SIMD3<Float>, normal: SIMD3<Float>)? {
+        if lastDuckProbeReset != elapsed {
+            lastDuckProbeReset = elapsed
+            duckSavedMeshProbeBudget = 6
+        }
+        if let hit = ballistics.nearestWorldHit(origin: origin, direction: direction, length: length) {
+            return (hit.position, hit.normal)
+        }
+        if duckSavedMeshProbeBudget > 0, let saved = savedMeshCollider.nearestHit(origin: origin, direction: direction, length: length) {
+            duckSavedMeshProbeBudget -= 1
+            return (saved.point, saved.normal)
+        }
+        return nil
+    }
+
+    private func ceilingAboveFallback(_ p: SIMD3<Float>) -> SIMD3<Float>? {
+        if let hit = duckWorldHit(origin: p, direction: SIMD3<Float>(0, 1, 0), length: 3.2) {
+            return hit.point
+        }
+        return nil
+    }
+
+    private func duckWallSpots() -> [DuckHuntController.WallSpot] {
+        var spots: [DuckHuntController.WallSpot] = []
+        spots.reserveCapacity(36)
+        for sample in savedMeshCollider.sampleWallSpots(limit: 28) {
+            var n = sample.normal
+            n.y = 0
+            n = GameMath.safeNormalize(n, fallback: sample.normal)
+            spots.append(DuckHuntController.WallSpot(point: sample.point, normal: n))
+        }
+        if spots.count < 10 {
+            var sampledAnchors = 0
+            for (_, anchor) in meshAnchorRefs {
+                appendLiveWallSpots(from: anchor, into: &spots, limit: 36)
+                sampledAnchors += 1
+                if spots.count >= 36 || sampledAnchors >= 10 { break }
+            }
+        }
+        return spots
+    }
+
+    private func appendLiveWallSpots(from mesh: ARMeshAnchor, into spots: inout [DuckHuntController.WallSpot], limit: Int) {
+        let geo = mesh.geometry
+        let faceCount = geo.faces.count
+        guard faceCount > 0 else { return }
+        let strideN = max(1, faceCount / 24)
+        var f = 0
+        while f < faceCount && spots.count < limit {
+            let i0 = geo.faces.vertexIndex(ofFace: f, vertex: 0)
+            let i1 = geo.faces.vertexIndex(ofFace: f, vertex: 1)
+            let i2 = geo.faces.vertexIndex(ofFace: f, vertex: 2)
+            if let a = meshVertex(geo, at: i0), let b = meshVertex(geo, at: i1), let c = meshVertex(geo, at: i2) {
+                let wa = mesh.transform * SIMD4<Float>(a.x, a.y, a.z, 1)
+                let wb = mesh.transform * SIMD4<Float>(b.x, b.y, b.z, 1)
+                let wc = mesh.transform * SIMD4<Float>(c.x, c.y, c.z, 1)
+                let pa = SIMD3<Float>(wa.x, wa.y, wa.z)
+                let pb = SIMD3<Float>(wb.x, wb.y, wb.z)
+                let pc = SIMD3<Float>(wc.x, wc.y, wc.z)
+                let nRaw = simd_cross(pb - pa, pc - pa)
+                let len = simd_length(nRaw)
+                var isWall = abs(len) > 1e-5 && abs(nRaw.y / max(len, 1e-4)) < 0.42
+                if let classification = geo.classification, f < classification.count {
+                    isWall = classificationValue(classification, at: f) == 1
+                }
+                if isWall, len > 1e-5 {
+                    var n = nRaw / len
+                    n.y = 0
+                    n = GameMath.safeNormalize(n, fallback: SIMD3<Float>(nRaw.x, 0, nRaw.z))
+                    let p = (pa + pb + pc) / 3
+                    if GameMath.isFinite(p) {
+                        spots.append(DuckHuntController.WallSpot(point: p, normal: n))
+                    }
+                }
+            }
+            f += strideN
+        }
     }
 
     private func surfaceBelowFallback(_ p: SIMD3<Float>, up: Float = 0.6, depth: Float = 3.0) -> SIMD3<Float>? {
