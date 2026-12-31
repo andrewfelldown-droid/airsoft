@@ -324,15 +324,20 @@ enum SavedRoomMeshStore {
             ceilingPercent = 0
         }
 
-        _ = mappingMapped
         let floor = min(100, floorPercent)
         let wall = min(100, wallPercent)
-        // Room coverage is a weighted combo of the real floor and wall numbers.
-        // It never exceeds what those two surfaces support.
-        let blended = 0.55 * Float(floor) + 0.45 * Float(wall)
-        let supportCap = Float(max(floor, wall))
-        let overallPercent = min(100, Int(min(blended, supportCap).rounded()))
-        let ready = overallPercent >= 88
+        // Build 7–11 readiness: triangle fill plus floor/wall face mix.
+        // Floor/wall HUD numbers are classified-face shares, so a finished room
+        // typically sits near 18–35% floor and 22–40% walls. Build 12 treated
+        // those shares as spatial coverage and required 88%, so a full scan
+        // stayed stuck around 20–35% and looked like LiDAR was missing surfaces.
+        let triScore = min(1, Float(triangles) / 8000)
+        let floorScore = min(1, Float(floor) / 28)
+        let wallScore = min(1, Float(wall) / 32)
+        var readiness = 0.30 * triScore + 0.38 * floorScore + 0.32 * wallScore
+        if mappingMapped { readiness = min(1, readiness + 0.08) }
+        let ready = triangles >= 3500 && floor >= 18 && wall >= 22 && readiness >= 0.82
+        let readinessPercent = Int((readiness * 100).rounded())
         return RoomScanCoverage(
             triangleCount: triangles,
             rawTriangleCount: triangles,
@@ -340,8 +345,8 @@ enum SavedRoomMeshStore {
             floorPercent: floor,
             wallPercent: wall,
             ceilingPercent: min(100, ceilingPercent),
-            overallPercent: overallPercent,
-            readinessPercent: overallPercent,
+            overallPercent: readinessPercent,
+            readinessPercent: readinessPercent,
             readyToSave: ready
         )
     }
@@ -400,41 +405,57 @@ final class SavedRoomMeshCollider {
         bounds.removeAll()
     }
 
+    var shouldPassThroughHit: ((SIMD3<Float>) -> Bool)?
+
     func nearestHit(origin: SIMD3<Float>, direction: SIMD3<Float>, length: Float) -> (point: SIMD3<Float>, normal: SIMD3<Float>, distance: Float)? {
         guard GameMath.isFinite(origin), length > 0, !chunks.isEmpty else { return nil }
         let dir = GameMath.safeNormalize(direction)
-        var bestT = length
-        var bestPoint: SIMD3<Float>? = nil
-        var bestNormal = -dir
+        var cursor = origin
+        var remaining = length
+        var traveled: Float = 0
+        for _ in 0..<6 {
+            guard remaining > 0.01 else { return nil }
+            var bestT = remaining
+            var bestPoint: SIMD3<Float>? = nil
+            var bestNormal = -dir
 
-        for (index, chunk) in chunks.enumerated() {
-            if index < bounds.count, !Self.rayHitsAABB(origin: origin, dir: dir, length: bestT, minB: bounds[index].min, maxB: bounds[index].max) {
+            for (index, chunk) in chunks.enumerated() {
+                if index < bounds.count, !Self.rayHitsAABB(origin: cursor, dir: dir, length: bestT, minB: bounds[index].min, maxB: bounds[index].max) {
+                    continue
+                }
+                let matrix = chunk.matrix
+                let faces = chunk.triangleCount
+                var f = 0
+                while f < faces {
+                    let i0 = Int(chunk.indices[f * 3])
+                    let i1 = Int(chunk.indices[f * 3 + 1])
+                    let i2 = Int(chunk.indices[f * 3 + 2])
+                    if let a = SavedRoomMeshStore.worldVertex(chunk, index: i0, matrix: matrix),
+                       let b = SavedRoomMeshStore.worldVertex(chunk, index: i1, matrix: matrix),
+                       let c = SavedRoomMeshStore.worldVertex(chunk, index: i2, matrix: matrix),
+                       let hit = Self.rayTriangle(origin: cursor, dir: dir, a: a, b: b, c: c),
+                       hit.t >= 0.002, hit.t < bestT {
+                        bestT = hit.t
+                        bestPoint = cursor + dir * hit.t
+                        var n = hit.normal
+                        if simd_dot(n, dir) > 0 { n = -n }
+                        bestNormal = n
+                    }
+                    f += 1
+                }
+            }
+
+            guard let point = bestPoint else { return nil }
+            if shouldPassThroughHit?(point) == true {
+                let advance = bestT + 0.035
+                traveled += advance
+                remaining -= advance
+                cursor = point + dir * 0.035
                 continue
             }
-            let matrix = chunk.matrix
-            let faces = chunk.triangleCount
-            var f = 0
-            while f < faces {
-                let i0 = Int(chunk.indices[f * 3])
-                let i1 = Int(chunk.indices[f * 3 + 1])
-                let i2 = Int(chunk.indices[f * 3 + 2])
-                if let a = SavedRoomMeshStore.worldVertex(chunk, index: i0, matrix: matrix),
-                   let b = SavedRoomMeshStore.worldVertex(chunk, index: i1, matrix: matrix),
-                   let c = SavedRoomMeshStore.worldVertex(chunk, index: i2, matrix: matrix),
-                   let hit = Self.rayTriangle(origin: origin, dir: dir, a: a, b: b, c: c),
-                   hit.t >= 0.002, hit.t < bestT {
-                    bestT = hit.t
-                    bestPoint = origin + dir * hit.t
-                    var n = hit.normal
-                    if simd_dot(n, dir) > 0 { n = -n }
-                    bestNormal = n
-                }
-                f += 1
-            }
+            return (point, bestNormal, traveled + bestT)
         }
-
-        guard let point = bestPoint else { return nil }
-        return (point, bestNormal, bestT)
+        return nil
     }
 
     func surfaceBelow(_ p: SIMD3<Float>, up: Float, depth: Float) -> SIMD3<Float>? {

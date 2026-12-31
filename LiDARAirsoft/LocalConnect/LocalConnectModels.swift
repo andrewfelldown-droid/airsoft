@@ -75,6 +75,13 @@ struct LocalConnectPacket: Codable {
     var pose: LocalConnectPoseWire? = nil
     var token: Data? = nil
     var reason: String? = nil
+    var windows: [WindowNetPose]? = nil
+    var windowX: Float? = nil
+    var windowY: Float? = nil
+    var windowZ: Float? = nil
+    var windowNX: Float? = nil
+    var windowNY: Float? = nil
+    var windowNZ: Float? = nil
 }
 
 struct LocalConnectPoseWire: Codable {

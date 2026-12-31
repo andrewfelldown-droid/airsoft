@@ -368,6 +368,8 @@ final class GameSettings: ObservableObject {
     @Published var duckScale: Float = GameSettings.defaultDuckScale
     @Published var fieldOfView: Float = GameSettings.defaultFOV
     @Published var rangeFeel: Float = GameSettings.defaultRangeFeel
+    @Published var windowsEnabled: Bool = true
+    @Published var windowCount: Int = GameSettings.defaultWindowCount
 
     static let minBotHeight: Float = 0.15
     static let maxBotHeight: Float = 1.85
@@ -389,6 +391,9 @@ final class GameSettings: ObservableObject {
     static let maxRangeFeel: Float = 1000
     static let defaultRangeFeel: Float = 100
     static let rangeFeelStep: Float = 100
+    static let minWindowCount: Int = 0
+    static let maxWindowCount: Int = 8
+    static let defaultWindowCount: Int = 4
 
     var mirageDurationIsUnlimited: Bool { mirageDuration >= Self.maxMirageDuration + 0.5 }
 
@@ -419,6 +424,8 @@ final class GameSettings: ObservableObject {
         Duck Size: \(duck)
         FOV: \(fov)
         Range Feel: \(rangeFeelLabel)
+        Windows: \(windowsEnabled ? "On" : "Off")
+        Window Count: \(windowCount)
         Bot Size: \(bot)
         Difficulty: \(difficulty.title)
         Bot Weapon: \(botWeapon.botTitle)
@@ -438,6 +445,8 @@ final class GameSettings: ObservableObject {
         duckScale = Self.defaultDuckScale
         fieldOfView = Self.defaultFOV
         rangeFeel = Self.defaultRangeFeel
+        windowsEnabled = true
+        windowCount = Self.defaultWindowCount
         botHeight = Self.defaultToyHeight
         difficulty = .tactical
         botWeapon = .carbine
