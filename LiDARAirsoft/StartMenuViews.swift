@@ -123,6 +123,7 @@ struct ModMenuOverlay: View {
     @State private var duckHuntOpen = true
     @State private var cameraOpen = true
     @State private var bowOpen = true
+    @State private var windowsOpen = true
     @State private var mirageOpen = false
     @State private var botOpen = false
     @State private var copied = false
@@ -182,6 +183,19 @@ struct ModMenuOverlay: View {
                                 ), in: GameSettings.minRangeFeel...GameSettings.maxRangeFeel, step: GameSettings.rangeFeelStep)
                             }
                             Text("Stops: Real → 100 m default → 1000 m. Real keeps today's room-scale arrow. Above Real the arrow stays fast; the room is scaled to read as a long-range shot. Aim stays on the crosshair.")
+                                .font(.system(size: 11, weight: .medium, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.7))
+                        }
+
+                        collapsibleTab("Windows", isOpen: $windowsOpen) {
+                            Toggle("Windows", isOn: $settings.windowsEnabled)
+                            labeledSlider("Window Count", valueText: "\(settings.windowCount)") {
+                                Slider(value: Binding(
+                                    get: { Double(settings.windowCount) },
+                                    set: { settings.windowCount = Int($0.rounded()) }
+                                ), in: Double(GameSettings.minWindowCount)...Double(GameSettings.maxWindowCount), step: 1)
+                            }
+                            Text("Spawns glowing framed openings on scanned walls. Shots pass through the opening so you can hit ducks, geckos, or enemies on the other side. Walls still block everywhere else. Tap a wall to place another window.")
                                 .font(.system(size: 11, weight: .medium, design: .rounded))
                                 .foregroundStyle(.white.opacity(0.7))
                         }

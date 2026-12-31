@@ -562,9 +562,20 @@ struct ScanRoomOverlay: View {
             }
 
             Spacer()
+                .frame(minHeight: 120)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .onEnded { value in
+                            let moved = hypot(value.translation.width, value.translation.height)
+                            if moved < 14 {
+                                _ = engine.placeWindowFromScreen(value.location)
+                            }
+                        }
+                )
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Walk the full room or hallway so LiDAR can map walls, floor, and cover. Keep scanning until Room Scan Coverage, derived from floor and wall coverage, reaches about 85–90% and turns green. You can still Save Map anytime. Range is tuned for 20–25 m halls.")
+                Text("Walk the full room or hallway so LiDAR can map walls, floor, and cover. Keep scanning until Room Scan Coverage reaches about 85–90% and turns green. You can still Save Map anytime. Tap a scanned wall to place a shoot-through window. Range is tuned for 20–25 m halls.")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
                 statusLine("LiDAR mesh anchors", "\(engine.meshAnchorCount)")
@@ -713,8 +724,12 @@ struct PlayCombatOverlay: View {
                             } else if leftSide {
                                 leftTaps.lastTap = 0
                             } else if !leftSide && held < 0.22 && moved < 16 {
-                                engine.triggerPressed()
-                                engine.triggerReleased()
+                                if engine.settings.windowsEnabled && engine.placeWindowFromScreen(value.location) {
+                                    engine.cancelBowDraw()
+                                } else {
+                                    engine.triggerPressed()
+                                    engine.triggerReleased()
+                                }
                             }
                             touchBegan = nil
                         }

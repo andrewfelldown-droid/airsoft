@@ -74,6 +74,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     let mirage = MirageCharacterController()
     let ducks = DuckHuntController()
     let coop = LocalCoopController()
+    let windows = ShootThroughWindowController()
 
     private var updateSub: Cancellable?
     private var settingsSubs: [AnyCancellable] = []
@@ -81,7 +82,11 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     // Floors / surfaces
     private var planePoints: [UUID: [SIMD3<Float>]] = [:]
+    private var verticalPlanes: [UUID: ARPlaneAnchor] = [:]
     private var meshFloorPoints: [UUID: [SIMD3<Float>]] = [:]
+    private var lastWindowAutoElapsed: Float = -1
+    private var lastWindowAutoCount: Int = -1
+    private var applyingRemoteWindows = false
     private var meshVisuals: [UUID: ModelEntity] = [:]
     private var meshAnchorRefs: [UUID: ARMeshAnchor] = [:]
     private var savedMeshVisuals: [UUID: ModelEntity] = [:]
@@ -160,6 +165,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         arView.scene.addAnchor(duckAnchor)
         duckAnchor.addChild(ducks.root)
         arView.scene.addAnchor(markerAnchor)
+        windows.attach(to: arView.scene)
         arView.automaticallyConfigureSession = false
         arView.cameraMode = .ar
         arView.environment.background = .cameraFeed()
@@ -192,6 +198,12 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
                 return self.mirage.position + SIMD3<Float>(0, 0.10, 0)
             }
             return self.cameraPosition
+        }
+        ballistics.shouldPassThroughWorldHit = { [weak self] point in
+            self?.shotPassesThroughWindow(at: point) ?? false
+        }
+        savedMeshCollider.shouldPassThroughHit = { [weak self] point in
+            self?.shotPassesThroughWindow(at: point) ?? false
         }
 
         bot.lineOfSight = { [weak self] a, b in self?.ballistics.hasLineOfSight(from: a, to: b) ?? false }
@@ -261,6 +273,12 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         settings.$rangeFeel.sink { [weak self] feel in
             self?.ballistics.rangeFeelMeters = GameSettings.snappedRangeFeel(feel)
         }.store(in: &settingsSubs)
+        settings.$windowsEnabled.sink { [weak self] enabled in
+            self?.applyWindowSettings(enabled: enabled)
+        }.store(in: &settingsSubs)
+        settings.$windowCount.sink { [weak self] count in
+            self?.applyWindowCount(count)
+        }.store(in: &settingsSubs)
         settings.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &settingsSubs)
@@ -274,6 +292,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         mirage.invertRightStick = settings.invertRightStick
         ducks.applyTuning(scale: settings.duckScale, fov: settings.fieldOfView)
         ballistics.rangeFeelMeters = GameSettings.snappedRangeFeel(settings.rangeFeel)
+        applyWindowSettings(enabled: settings.windowsEnabled)
         applyFieldOfView(settings.fieldOfView)
         playerWeapon = .bow
         ammo = WeaponKind.bow.magazineSize
@@ -445,6 +464,10 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         settings.playMode = selectedMode
         resetMatch()
         deployMode()
+        refreshAutoWindowsIfNeeded(force: true)
+        if coop.isHost {
+            coop.broadcastWindows(windows.snapshot())
+        }
         sound.tap()
     }
 
@@ -503,6 +526,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             }
             loadedWorldMap = map
             planePoints.removeAll()
+            verticalPlanes.removeAll()
             meshFloorPoints.removeAll()
             meshAnchorRefs.removeAll()
             for (_, v) in meshVisuals { v.removeFromParent() }
@@ -561,6 +585,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
                 guard let self = self else { return }
                 self.loadedWorldMap = map
                 self.planePoints.removeAll()
+                self.verticalPlanes.removeAll()
                 self.meshFloorPoints.removeAll()
                 self.meshAnchorRefs.removeAll()
                 for (_, v) in self.meshVisuals { v.removeFromParent() }
@@ -661,6 +686,11 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         } else {
             mapStatusText = "No saved map"
         }
+    }
+
+    private func unlockPlayIfScanHasMesh() {
+        let scanned = meshAnchorCount >= ScanRange.readyMeshAnchors || (floorCount >= 2 && meshAnchorCount >= 2)
+        if scanned && !mapReady { mapReady = true }
     }
 
     private func refreshMapReady() {
@@ -860,6 +890,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
         for a in anchors {
             planePoints.removeValue(forKey: a.identifier)
+            verticalPlanes.removeValue(forKey: a.identifier)
             meshFloorPoints.removeValue(forKey: a.identifier)
             meshAnchorRefs.removeValue(forKey: a.identifier)
             if let v = meshVisuals.removeValue(forKey: a.identifier) { v.removeFromParent() }
@@ -867,7 +898,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         floorCount = planePoints.count
         meshAnchorCount = meshAnchorRefs.count
         coverageDirty = true
-        refreshMapReady()
+        unlockPlayIfScanHasMesh()
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
@@ -897,6 +928,8 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             if let plane = a as? ARPlaneAnchor {
                 if plane.alignment == .horizontal {
                     planePoints[plane.identifier] = samplePlane(plane)
+                } else if plane.alignment == .vertical {
+                    verticalPlanes[plane.identifier] = plane
                 }
             } else if let mesh = a as? ARMeshAnchor {
                 meshAnchorRefs[mesh.identifier] = mesh
@@ -907,7 +940,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         floorCount = planePoints.count
         meshAnchorCount = meshAnchorRefs.count
         coverageDirty = true
-        refreshMapReady()
+        unlockPlayIfScanHasMesh()
     }
 
     private func samplePlane(_ plane: ARPlaneAnchor) -> [SIMD3<Float>] {
@@ -1177,24 +1210,37 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
     private func mirageCrosshairHit(origin: SIMD3<Float>, direction: SIMD3<Float>, length: Float) -> SIMD3<Float>? {
         guard GameMath.isFinite(origin), length > 0 else { return nil }
         let dir = GameMath.safeNormalize(direction)
-        let hits = arView.scene.raycast(origin: origin, direction: dir, length: length,
-                                        query: .all, mask: .all, relativeTo: nil)
-        var bestDistance = length
-        var bestPoint: SIMD3<Float>? = nil
-        for hit in hits {
-            if shouldSkipMirageAimEntity(hit.entity) { continue }
-            guard hit.distance.isFinite, hit.distance >= 0.02, hit.distance < bestDistance else { continue }
-            bestDistance = hit.distance
-            bestPoint = hit.position
+        var cursor = origin
+        var remaining = length
+        for _ in 0..<6 {
+            let hits = arView.scene.raycast(origin: cursor, direction: dir, length: remaining,
+                                            query: .all, mask: .all, relativeTo: nil)
+            var bestDistance = remaining
+            var bestPoint: SIMD3<Float>? = nil
+            for hit in hits {
+                if shouldSkipMirageAimEntity(hit.entity) { continue }
+                guard hit.distance.isFinite, hit.distance >= 0.02, hit.distance < bestDistance else { continue }
+                bestDistance = hit.distance
+                bestPoint = hit.position
+            }
+            guard let point = bestPoint else { return nil }
+            if shotPassesThroughWindow(at: point) {
+                let advance = bestDistance + 0.035
+                remaining -= advance
+                cursor = point + dir * 0.035
+                if remaining <= 0.02 { return nil }
+                continue
+            }
+            return point
         }
-        return bestPoint
+        return nil
     }
 
     private func shouldSkipMirageAimEntity(_ entity: Entity) -> Bool {
         var current: Entity? = entity
         while let node = current {
             if node === mirage.root { return true }
-            if node.name == "fx" || node.name == "mirage-marker" || node.name == "mirage-grenade" || node.name == "mirage-room-edge" || node.name == "arrow" || node.name == "splatter" { return true }
+            if node.name == "fx" || node.name == "mirage-marker" || node.name == "mirage-grenade" || node.name == "mirage-room-edge" || node.name == "arrow" || node.name == "splatter" || node.name == "shoot-window" { return true }
             current = node.parent
         }
         return false
@@ -1610,6 +1656,7 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             mirage.invertRightStick = settings.invertRightStick
             applyFieldOfView(settings.fieldOfView)
             ducks.applyTuning(scale: settings.duckScale, fov: settings.fieldOfView)
+            refreshAutoWindowsIfNeeded()
             if mirageThirdPerson {
                 if mirageCamera.parent == nil || arView.cameraMode != .nonAR {
                     enterMirageThirdPerson()
@@ -1972,6 +2019,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         let query = ARRaycastQuery(origin: origin, direction: dir, allowing: .estimatedPlane, alignment: .any)
         if let result = arView.session.raycast(query).first {
             let p = GameMath.position(of: result.worldTransform)
+            if shotPassesThroughWindow(at: p) {
+                return wallHitFallback(origin: p + dir * 0.04, direction: dir, length: max(0.05, length - simd_distance(origin, p) - 0.04))
+            }
             let dist = simd_distance(origin, p)
             guard dist <= length + 0.04 else { return nil }
             var n = SIMD3<Float>(result.worldTransform.columns.1.x, result.worldTransform.columns.1.y, result.worldTransform.columns.1.z)
@@ -1992,6 +2042,9 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
         let query = ARRaycastQuery(origin: origin, direction: dir, allowing: .estimatedPlane, alignment: .any)
         if let result = arView.session.raycast(query).first {
             let p = GameMath.position(of: result.worldTransform)
+            if shotPassesThroughWindow(at: p) {
+                return nearestWorldHitFallback(origin: p + dir * 0.04, direction: dir, length: max(0.05, length - simd_distance(origin, p) - 0.04))
+            }
             let dist = simd_distance(origin, p)
             if dist <= length + 0.05 { return p }
         }
@@ -2125,6 +2178,184 @@ final class ARAirsoftEngine: NSObject, ObservableObject, ARSessionDelegate {
             return simd_distance(a, hit) >= dist - 0.08
         }
         return true
+    }
+
+    func shotPassesThroughWindow(at point: SIMD3<Float>) -> Bool {
+        settings.windowsEnabled && windows.rayPassesThrough(point)
+    }
+
+    func windowSnapshot() -> [WindowNetPose] {
+        windows.snapshot()
+    }
+
+    func applyRemoteWindows(_ poses: [WindowNetPose]) {
+        applyingRemoteWindows = true
+        windows.applySnapshot(poses)
+        windows.setVisible(settings.windowsEnabled)
+        applyingRemoteWindows = false
+    }
+
+    @discardableResult
+    func placeWindowFromScreen(_ point: CGPoint) -> Bool {
+        guard settings.windowsEnabled else { return false }
+        if coop.isClient {
+            if let hit = wallHitForWindow(fromScreen: point) {
+                coop.requestWindowPlace(point: hit.point, normal: hit.normal)
+                showCallout("WINDOW REQUESTED")
+                return true
+            }
+            return false
+        }
+        return placeWindowFromScreenAuthoritative(point)
+    }
+
+    @discardableResult
+    func placeWindowFromScreenAuthoritative(_ point: CGPoint) -> Bool {
+        guard settings.windowsEnabled else { return false }
+        guard let hit = wallHitForWindow(fromScreen: point) else { return false }
+        return placeWindow(at: hit.point, normal: hit.normal, autoSpawned: false)
+    }
+
+    @discardableResult
+    func placeWindow(at point: SIMD3<Float>, normal: SIMD3<Float>, autoSpawned: Bool) -> Bool {
+        guard settings.windowsEnabled else { return false }
+        guard windows.place(at: point, normal: normal, autoSpawned: autoSpawned) != nil else {
+            showCallout("WINDOW TOO CLOSE")
+            return false
+        }
+        showCallout("WINDOW PLACED")
+        sound.tap()
+        if coop.isHost && !applyingRemoteWindows {
+            coop.broadcastWindows(windows.snapshot())
+        }
+        return true
+    }
+
+    private func applyWindowSettings(enabled: Bool) {
+        windows.setVisible(enabled)
+        if enabled {
+            refreshAutoWindowsIfNeeded(force: true)
+        }
+        if coop.isHost && !applyingRemoteWindows {
+            coop.broadcastWindows(enabled ? windows.snapshot() : [])
+        }
+    }
+
+    private func applyWindowCount(_ count: Int) {
+        _ = count
+        lastWindowAutoCount = -1
+        refreshAutoWindowsIfNeeded(force: true)
+    }
+
+    private func refreshAutoWindowsIfNeeded(force: Bool = false) {
+        guard settings.windowsEnabled else {
+            windows.setVisible(false)
+            return
+        }
+        windows.setVisible(true)
+        if coop.isClient { return }
+        if applyingRemoteWindows { return }
+        let count = max(GameSettings.minWindowCount, min(GameSettings.maxWindowCount, settings.windowCount))
+        if !force && lastWindowAutoElapsed >= 0 && elapsed - lastWindowAutoElapsed < 1.1 && lastWindowAutoCount == count {
+            return
+        }
+        let spots = windowWallSpots()
+        guard spots.count >= 2 || force else { return }
+        let autoCount = windows.windows.filter(\.autoSpawned).count
+        if !force && autoCount == count && lastWindowAutoCount == count { return }
+        windows.replaceAutoWindows(from: spots, count: count)
+        lastWindowAutoElapsed = elapsed
+        lastWindowAutoCount = count
+        if coop.isHost {
+            coop.broadcastWindows(windows.snapshot())
+        }
+    }
+
+    private func windowWallSpots() -> [(point: SIMD3<Float>, normal: SIMD3<Float>)] {
+        var spots: [(point: SIMD3<Float>, normal: SIMD3<Float>)] = []
+        spots.reserveCapacity(48)
+        for (_, plane) in verticalPlanes {
+            let c = plane.center
+            let w = plane.transform * SIMD4<Float>(c.x, c.y, c.z, 1)
+            let p = SIMD3<Float>(w.x, w.y, w.z)
+            var n = SIMD3<Float>(plane.transform.columns.1.x, plane.transform.columns.1.y, plane.transform.columns.1.z)
+            n.y = 0
+            n = GameMath.safeNormalize(n, fallback: SIMD3<Float>(0, 0, 1))
+            if GameMath.isFinite(p) {
+                spots.append((p, n))
+            }
+        }
+        for sample in savedMeshCollider.sampleWallSpots(limit: 36) {
+            var n = sample.normal
+            n.y = 0
+            n = GameMath.safeNormalize(n, fallback: sample.normal)
+            spots.append((sample.point, n))
+        }
+        if spots.count < 8 {
+            var sampled = 0
+            for (_, anchor) in meshAnchorRefs {
+                appendWindowWallSpots(from: anchor, into: &spots, limit: 48)
+                sampled += 1
+                if spots.count >= 48 || sampled >= 12 { break }
+            }
+        }
+        return spots
+    }
+
+    private func appendWindowWallSpots(from mesh: ARMeshAnchor, into spots: inout [(point: SIMD3<Float>, normal: SIMD3<Float>)], limit: Int) {
+        let geo = mesh.geometry
+        let faceCount = geo.faces.count
+        guard faceCount > 0 else { return }
+        let strideN = max(1, faceCount / 28)
+        var f = 0
+        while f < faceCount && spots.count < limit {
+            let i0 = geo.faces.vertexIndex(ofFace: f, vertex: 0)
+            let i1 = geo.faces.vertexIndex(ofFace: f, vertex: 1)
+            let i2 = geo.faces.vertexIndex(ofFace: f, vertex: 2)
+            if let a = meshVertex(geo, at: i0), let b = meshVertex(geo, at: i1), let c = meshVertex(geo, at: i2) {
+                let wa = mesh.transform * SIMD4<Float>(a.x, a.y, a.z, 1)
+                let wb = mesh.transform * SIMD4<Float>(b.x, b.y, b.z, 1)
+                let wc = mesh.transform * SIMD4<Float>(c.x, c.y, c.z, 1)
+                let pa = SIMD3<Float>(wa.x, wa.y, wa.z)
+                let pb = SIMD3<Float>(wb.x, wb.y, wb.z)
+                let pc = SIMD3<Float>(wc.x, wc.y, wc.z)
+                let nRaw = simd_cross(pb - pa, pc - pa)
+                let len = simd_length(nRaw)
+                var isWall = abs(len) > 1e-5 && abs(nRaw.y / max(len, 1e-4)) < 0.42
+                if let classification = geo.classification, f < classification.count {
+                    let cls = classificationValue(classification, at: f)
+                    isWall = cls == 1 || (cls == 0 && isWall)
+                }
+                if isWall, len > 1e-5 {
+                    var n = nRaw / len
+                    n.y = 0
+                    n = GameMath.safeNormalize(n, fallback: SIMD3<Float>(nRaw.x, 0, nRaw.z))
+                    let p = (pa + pb + pc) / 3
+                    if GameMath.isFinite(p) {
+                        spots.append((p, n))
+                    }
+                }
+            }
+            f += strideN
+        }
+    }
+
+    private func wallHitForWindow(fromScreen point: CGPoint) -> (point: SIMD3<Float>, normal: SIMD3<Float>)? {
+        if let ray = arView.ray(through: point) {
+            if let hit = ballistics.castRay(origin: ray.origin, direction: ray.direction, length: ScanRange.hallway, ignoreBot: true) {
+                if abs(hit.normal.y) < 0.45 {
+                    return (hit.position, hit.normal)
+                }
+            }
+            let query = ARRaycastQuery(origin: ray.origin, direction: ray.direction, allowing: .estimatedPlane, alignment: .vertical)
+            if let result = arView.session.raycast(query).first {
+                let p = GameMath.position(of: result.worldTransform)
+                var n = SIMD3<Float>(result.worldTransform.columns.1.x, 0, result.worldTransform.columns.1.z)
+                n = GameMath.safeNormalize(n, fallback: -ray.direction)
+                return (p, n)
+            }
+        }
+        return nil
     }
 
     private func syncStatus() {

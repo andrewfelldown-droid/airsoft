@@ -60,6 +60,8 @@ final class BallisticsSystem {
     var botHeadSphere: (() -> (center: SIMD3<Float>, radius: Float)?)?
     var botTorsoSphere: (() -> (center: SIMD3<Float>, radius: Float)?)?
     var playerHitOrigin: (() -> SIMD3<Float>)?
+    /// When a LiDAR / scene hit lands inside a shoot-through window, ignore it and keep going.
+    var shouldPassThroughWorldHit: ((SIMD3<Float>) -> Bool)?
 
     private var bbs: [BB] = []
     private struct FX {
@@ -267,28 +269,44 @@ final class BallisticsSystem {
     func castRay(origin: SIMD3<Float>, direction: SIMD3<Float>, length: Float, ignoreBot: Bool = false) -> WorldHit? {
         guard GameMath.isFinite(origin), length > 0 else { return nil }
         let dir = GameMath.safeNormalize(direction)
-        let hits = arView.scene.raycast(origin: origin, direction: dir, length: length,
-                                        query: .all, mask: .all, relativeTo: nil)
-        var best: WorldHit? = nil
-        for h in hits {
-            if isEffectEntity(h.entity) { continue }
-            let bot = isBotEntity?(h.entity) ?? false
-            let target = isTargetEntity?(h.entity) ?? false
-            if bot && ignoreBot { continue }
-            if target && ignoreBot { continue }
-            let d = h.distance
-            guard d.isFinite, d >= 0 else { continue }
-            if let b = best, b.distance <= d { continue }
-            var n = h.normal
-            if !GameMath.isFinite(n) || simd_length(n) < 1e-4 {
-                n = -dir
-            } else {
-                n = simd_normalize(n)
+        var cursor = origin
+        var remaining = length
+        var traveled: Float = 0
+        for _ in 0..<8 {
+            guard remaining > 0.01 else { return nil }
+            let hits = arView.scene.raycast(origin: cursor, direction: dir, length: remaining,
+                                            query: .all, mask: .all, relativeTo: nil)
+            var best: WorldHit? = nil
+            for h in hits {
+                if isEffectEntity(h.entity) { continue }
+                let bot = isBotEntity?(h.entity) ?? false
+                let target = isTargetEntity?(h.entity) ?? false
+                if bot && ignoreBot { continue }
+                if target && ignoreBot { continue }
+                let d = h.distance
+                guard d.isFinite, d >= 0 else { continue }
+                if let b = best, b.distance <= d { continue }
+                var n = h.normal
+                if !GameMath.isFinite(n) || simd_length(n) < 1e-4 {
+                    n = -dir
+                } else {
+                    n = simd_normalize(n)
+                }
+                if simd_dot(n, dir) > 0 { n = -n }
+                best = WorldHit(position: h.position, normal: n, distance: d, isBot: bot, isTarget: target, entity: h.entity)
             }
-            if simd_dot(n, dir) > 0 { n = -n }
-            best = WorldHit(position: h.position, normal: n, distance: d, isBot: bot, isTarget: target, entity: h.entity)
+            guard var hit = best else { return nil }
+            if !hit.isBot && !hit.isTarget && shouldPassThroughWorldHit?(hit.position) == true {
+                let advance = hit.distance + 0.035
+                traveled += advance
+                remaining -= advance
+                cursor = hit.position + dir * 0.035
+                continue
+            }
+            hit.distance += traveled
+            return hit
         }
-        return best
+        return nil
     }
 
     /// Nearest LiDAR / scene hit, ignoring bots, extra targets, and effects.
@@ -297,10 +315,12 @@ final class BallisticsSystem {
         let dir = GameMath.safeNormalize(direction)
         let hits = arView.scene.raycast(origin: origin, direction: dir, length: length,
                                         query: .nearest, mask: .all, relativeTo: nil)
+        var nearest: WorldHit? = nil
         for h in hits {
             if isEffectEntity(h.entity) { continue }
             if isBotEntity?(h.entity) == true { continue }
             if isTargetEntity?(h.entity) == true { continue }
+            if shouldPassThroughWorldHit?(h.position) == true { continue }
             var n = h.normal
             if !GameMath.isFinite(n) || simd_length(n) < 1e-4 {
                 n = -dir
@@ -308,8 +328,10 @@ final class BallisticsSystem {
                 n = simd_normalize(n)
             }
             if simd_dot(n, dir) > 0 { n = -n }
-            return WorldHit(position: h.position, normal: n, distance: h.distance, isBot: false, isTarget: false, entity: h.entity)
+            nearest = WorldHit(position: h.position, normal: n, distance: h.distance, isBot: false, isTarget: false, entity: h.entity)
+            break
         }
+        if let nearest { return nearest }
         return castRay(origin: origin, direction: dir, length: length, ignoreBot: true)
     }
 
@@ -549,7 +571,7 @@ final class BallisticsSystem {
     private func isEffectEntity(_ entity: Entity) -> Bool {
         var e: Entity? = entity
         while let cur = e {
-            if cur.name == "fx" || cur.name == "splatter" || cur.name == "arrow" || cur.name == "portal" || cur.name == "mirage-marker" || cur.name == "mirage-grenade" || cur.name == "mirage-room" || cur.name == "mirage-room-edge" || cur.name == "mirage-character" { return true }
+            if cur.name == "fx" || cur.name == "splatter" || cur.name == "arrow" || cur.name == "portal" || cur.name == "shoot-window" || cur.name == "mirage-marker" || cur.name == "mirage-grenade" || cur.name == "mirage-room" || cur.name == "mirage-room-edge" || cur.name == "mirage-character" { return true }
             e = cur.parent
         }
         return false

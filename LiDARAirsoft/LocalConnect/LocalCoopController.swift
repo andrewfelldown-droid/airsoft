@@ -127,6 +127,29 @@ final class LocalCoopController: ObservableObject {
                 self.writeAndSend(data: meshData, name: "roommesh")
             }
         }
+        broadcastWindows(engine.windowSnapshot())
+    }
+
+    func broadcastWindows(_ poses: [WindowNetPose]) {
+        guard isHost, isActive else { return }
+        session.send(LocalConnectPacket(t: "windows", windows: poses), reliable: true)
+    }
+
+    func requestWindowPlace(point: SIMD3<Float>, normal: SIMD3<Float>) {
+        guard isClient else { return }
+        session.sendToHost(
+            LocalConnectPacket(
+                t: "windowPlace",
+                playerID: session.localPlayerID,
+                windowX: point.x,
+                windowY: point.y,
+                windowZ: point.z,
+                windowNX: normal.x,
+                windowNY: normal.y,
+                windowNZ: normal.z
+            ),
+            reliable: true
+        )
     }
 
     func tick(dt: Float, camera: simd_float4x4, roomSynced: Bool) {
@@ -297,6 +320,16 @@ extension LocalCoopController: LocalConnectSessionDelegate {
             let mode = PlayMode(rawValue: packet.mode ?? "") ?? .duckHunt
             selectedHunt = mode.isHuntMode ? mode : .duckHunt
             beginMatch(mode: selectedHunt)
+        case "windows":
+            if isClient, let poses = packet.windows {
+                engine?.applyRemoteWindows(poses)
+            }
+        case "windowPlace":
+            if isHost,
+               let x = packet.windowX, let y = packet.windowY, let z = packet.windowZ,
+               let nx = packet.windowNX, let ny = packet.windowNY, let nz = packet.windowNZ {
+                _ = engine?.placeWindow(at: SIMD3<Float>(x, y, z), normal: SIMD3<Float>(nx, ny, nz), autoSpawned: false)
+            }
         case "uwb":
             let source = packet.playerID ?? peerID
             if source != session.localPlayerID, let token = packet.token {
@@ -356,6 +389,9 @@ extension LocalCoopController: LocalConnectSessionDelegate {
             engine?.exportSharedRoom { [weak self] mapData, meshData in
                 if let mapData { self?.writeAndSend(data: mapData, name: "worldmap") }
                 if let meshData { self?.writeAndSend(data: meshData, name: "roommesh") }
+            }
+            if let snap = engine?.windowSnapshot() {
+                broadcastWindows(snap)
             }
         }
     }
